@@ -202,6 +202,11 @@ router.get(
 );
 
 router.get(
+  "/family-links/linked-users",
+  adminFamilyLinkController.listLinkedUserAccounts
+);
+
+router.get(
   "/family-links/people",
   adminFamilyLinkController.searchPeopleForLinking
 );
@@ -209,6 +214,11 @@ router.get(
 router.post(
   "/family-links/link",
   adminFamilyLinkController.linkUserToPerson
+);
+
+router.delete(
+  "/family-links/users/:userId",
+  adminFamilyLinkController.unlinkUserFromPerson
 );
 
 router.get(

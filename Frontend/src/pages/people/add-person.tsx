@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useForm } from "react-hook-form";
@@ -28,6 +27,8 @@ import { PageFade } from "@/components/ui/motion";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 
 import { api, type ApiResponse } from "@/lib/api-client";
+import { fetchAllFamilies } from "@/lib/family-api";
+import { fetchAllFamilyPeople } from "@/lib/person-api";
 import { personSchema } from "@/lib/schemas";
 
 import type {
@@ -109,13 +110,6 @@ interface BackendMaster {
   name: string;
 }
 
-interface FamilyListResponse {
-  families: BackendFamily[];
-}
-
-interface FamilyPeopleResponse {
-  people: BackendPerson[];
-}
 
 interface CreatePersonResponse {
   person: {
@@ -421,9 +415,7 @@ export function AddPersonPage() {
       try {
         const [familyResponse, ...masterResponses] =
           await Promise.all([
-            api.get<ApiResponse<FamilyListResponse>>(
-              "/families",
-            ),
+            fetchAllFamilies<BackendFamily>(),
 
             ...MASTER_KEYS.map((key) =>
               api.get<ApiResponse<BackendMaster[]>>(
@@ -432,16 +424,6 @@ export function AddPersonPage() {
             ),
           ]);
 
-        if (
-          !familyResponse.success ||
-          !familyResponse.data ||
-          !Array.isArray(familyResponse.data.families)
-        ) {
-          throw new Error(
-            familyResponse.message ||
-              "Unable to load families.",
-          );
-        }
 
         const options = {} as MasterOptions;
 
@@ -465,7 +447,7 @@ export function AddPersonPage() {
 
         if (cancelled) return;
 
-        setFamilies(familyResponse.data.families);
+        setFamilies(familyResponse);
         setMasterOptions(options);
       } catch (error) {
         if (cancelled) return;
@@ -521,30 +503,15 @@ export function AddPersonPage() {
       );
 
       try {
-        const response = await api.get<
-          ApiResponse<FamilyPeopleResponse>
-        >(
-          `/families/${encodeURIComponent(
-            String(selectedFamily.familyId),
-          )}/persons`,
+        const allFamilyPeople = await fetchAllFamilyPeople<BackendPerson>(
+          selectedFamily.familyId,
         );
-
-        if (
-          !response.success ||
-          !response.data ||
-          !Array.isArray(response.data.people)
-        ) {
-          throw new Error(
-            response.message ||
-              "Unable to load family members.",
-          );
-        }
 
         if (cancelled) return;
 
         // Earliest Person_Id is the existing family head.
         const orderedMembers = [
-          ...response.data.people,
+          ...allFamilyPeople,
         ].sort(
           (a, b) =>
             Number(a.personId) - Number(b.personId),
@@ -619,28 +586,13 @@ export function AddPersonPage() {
       setHusbandMembersLoading(true);
 
       try {
-        const response = await api.get<
-          ApiResponse<FamilyPeopleResponse>
-        >(
-          `/families/${encodeURIComponent(
-            husbandFamilyId,
-          )}/persons`,
+        const husbandFamilyPeople = await fetchAllFamilyPeople<BackendPerson>(
+          husbandFamilyId,
         );
-
-        if (
-          !response.success ||
-          !response.data ||
-          !Array.isArray(response.data.people)
-        ) {
-          throw new Error(
-            response.message ||
-              "Unable to load members of the selected family.",
-          );
-        }
 
         if (!cancelled) {
           setHusbandCandidates(
-            response.data.people.filter(
+            husbandFamilyPeople.filter(
               (person) =>
                 normalizeGender(person.gender) === "male",
             ),

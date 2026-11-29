@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -19,6 +18,8 @@ import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import { api, type ApiResponse } from "@/lib/api-client";
+import { fetchAllFamilies } from "@/lib/family-api";
+import { fetchAllFamilyPeople } from "@/lib/person-api";
 import type { RelationType } from "@/types";
 import { RELATION_LABELS } from "@/types";
 
@@ -42,15 +43,6 @@ interface BackendPerson {
   motherName: string | null;
 }
 
-interface FamiliesResponse {
-  totalFamilies: number;
-  families: BackendFamily[];
-}
-
-interface FamilyPeopleResponse {
-  totalMembers: number;
-  people: BackendPerson[];
-}
 
 type BackendRelationType =
   | "Father"
@@ -143,12 +135,12 @@ function EndCard({
       setMembersLoading(true);
 
       try {
-        const response = await api.get<
-          ApiResponse<FamilyPeopleResponse>
-        >(`/families/${state.family!.familyId}/persons`);
+        const people = await fetchAllFamilyPeople<BackendPerson>(
+          state.family!.familyId,
+        );
 
         if (!cancelled) {
-          setMembers(response.data?.people ?? []);
+          setMembers(people);
         }
       } catch (error) {
         if (!cancelled) {
@@ -357,10 +349,10 @@ export function AddRelationPage() {
     async function loadFamilies() {
       try {
         const response =
-          await api.get<ApiResponse<FamiliesResponse>>("/families");
+          await fetchAllFamilies<BackendFamily>();
 
         if (!cancelled) {
-          setFamilies(response.data?.families ?? []);
+          setFamilies(response);
         }
       } catch (error) {
         if (!cancelled) {

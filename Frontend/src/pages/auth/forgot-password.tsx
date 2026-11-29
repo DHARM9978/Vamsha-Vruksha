@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -9,6 +9,7 @@ import {
   Loader2,
   MailQuestion,
   ArrowLeft,
+  RefreshCw,
 } from "lucide-react";
 
 import { Logo } from "@/components/layout/logo";
@@ -37,6 +38,8 @@ import { api, type ApiResponse } from "@/lib/api-client";
 
 type Step = "email" | "otp" | "reset";
 
+const OTP_RESEND_SECONDS = 60;
+
 export function ForgotPasswordPage() {
   const navigate = useNavigate();
 
@@ -45,6 +48,21 @@ export function ForgotPasswordPage() {
   const [otp, setOtp] = useState("");
   const [stepError, setStepError] = useState("");
   const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [resendingOtp, setResendingOtp] = useState(false);
+  const [resendCountdown, setResendCountdown] = useState(0);
+
+  // Countdown for OTP resend
+  useEffect(() => {
+    if (step !== "otp" || resendCountdown <= 0) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setResendCountdown((previous) => Math.max(0, previous - 1));
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [step, resendCountdown]);
 
   const emailForm = useForm<ForgotValues>({
     resolver: zodResolver(forgotSchema),
@@ -61,6 +79,7 @@ export function ForgotPasswordPage() {
     },
   });
 
+  // STEP 1: REQUEST OTP
   async function submitEmail(values: ForgotValues) {
     setStepError("");
 
@@ -76,6 +95,7 @@ export function ForgotPasswordPage() {
 
       setEmail(normalizedEmail);
       setOtp("");
+      setResendCountdown(OTP_RESEND_SECONDS);
       setStep("otp");
 
       toast.success("Verification code requested", {
@@ -90,6 +110,49 @@ export function ForgotPasswordPage() {
     }
   }
 
+  // RESEND OTP
+  async function resendOtp() {
+    if (
+      !email ||
+      resendCountdown > 0 ||
+      resendingOtp ||
+      verifyingOtp
+    ) {
+      return;
+    }
+
+    setStepError("");
+    setResendingOtp(true);
+
+    try {
+      await api.post<ApiResponse<unknown>>(
+        "/auth/forgot-password",
+        {
+          email,
+        },
+      );
+
+      // Clear the previous OTP after a successful resend.
+      setOtp("");
+
+      // Restart the 60-second countdown.
+      setResendCountdown(OTP_RESEND_SECONDS);
+
+      toast.success("New verification code sent", {
+        description: `A new code has been requested for ${email}.`,
+      });
+    } catch (error) {
+      setStepError(
+        error instanceof Error
+          ? error.message
+          : "Could not resend the verification code. Please try again.",
+      );
+    } finally {
+      setResendingOtp(false);
+    }
+  }
+
+  // STEP 2: VERIFY OTP
   async function verifyOtp() {
     setStepError("");
 
@@ -125,6 +188,7 @@ export function ForgotPasswordPage() {
     }
   }
 
+  // STEP 3: RESET PASSWORD
   async function submitReset(values: ResetValues) {
     setStepError("");
 
@@ -158,6 +222,7 @@ export function ForgotPasswordPage() {
   function goBackToEmail() {
     setStepError("");
     setOtp("");
+    setResendCountdown(0);
     setStep("email");
   }
 
@@ -178,6 +243,7 @@ export function ForgotPasswordPage() {
 
         <Card className="shadow-card">
           <CardContent className="p-7 sm:p-9">
+
             {/* STEP 1: EMAIL */}
             {step === "email" && (
               <>
@@ -281,7 +347,7 @@ export function ForgotPasswordPage() {
                         setOtp(value);
                         setStepError("");
                       }}
-                      disabled={verifyingOtp}
+                      disabled={verifyingOtp || resendingOtp}
                       aria-label="Six-digit verification code"
                     >
                       <InputOTPGroup>
@@ -299,7 +365,11 @@ export function ForgotPasswordPage() {
                     type="button"
                     className="w-full"
                     size="lg"
-                    disabled={verifyingOtp || otp.length !== 6}
+                    disabled={
+                      verifyingOtp ||
+                      resendingOtp ||
+                      otp.length !== 6
+                    }
                     onClick={() => void verifyOtp()}
                   >
                     {verifyingOtp ? (
@@ -311,11 +381,36 @@ export function ForgotPasswordPage() {
                     {verifyingOtp ? "Verifying…" : "Verify code"}
                   </Button>
 
+                  {/* RESEND OTP BUTTON */}
                   <Button
                     type="button"
                     variant="outline"
                     className="w-full"
-                    disabled={verifyingOtp}
+                    disabled={
+                      verifyingOtp ||
+                      resendingOtp ||
+                      resendCountdown > 0
+                    }
+                    onClick={() => void resendOtp()}
+                  >
+                    {resendingOtp ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="size-4" />
+                    )}
+
+                    {resendingOtp
+                      ? "Sending new code…"
+                      : resendCountdown > 0
+                        ? `Resend code in ${resendCountdown}s`
+                        : "Resend code"}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full"
+                    disabled={verifyingOtp || resendingOtp}
                     onClick={goBackToEmail}
                   >
                     <ArrowLeft className="size-4" />

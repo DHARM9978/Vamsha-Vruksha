@@ -101,7 +101,8 @@ const updateRelation = async (req, res, next) => {
   try {
     const result = await relationService.updateRelation(
       req.params.relationId,
-      req.body
+      req.body,
+      req.user
     );
 
     setPrivateResponseHeaders(res);
@@ -131,7 +132,9 @@ const updateRelation = async (req, res, next) => {
 const deleteRelation = async (req, res, next) => {
   try {
     const result = await relationService.deleteRelation(
-      req.params.relationId
+      req.params.relationId,
+      req.body,
+      req.user
     );
 
     setPrivateResponseHeaders(res);
@@ -159,9 +162,38 @@ const deleteRelation = async (req, res, next) => {
 // EXPORT CONTROLLERS
 // ======================================================
 
+
+// ======================================================
+// 5. GET PERSON RELATIONSHIP CORRECTION HISTORY
+// Admin-only route
+// ======================================================
+
+const getPersonRelationHistory = async (req, res, next) => {
+  try {
+    const history = await relationService.getPersonRelationHistory(
+      req.params.personId,
+      { limit: req.query.limit }
+    );
+
+    setPrivateResponseHeaders(res);
+
+    return res.status(200).json({
+      success: true,
+      message: "Relationship correction history retrieved successfully",
+      data: {
+        totalChanges: history.length,
+        history,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   addRelation,
   getPersonRelations,
   updateRelation,
   deleteRelation,
+  getPersonRelationHistory,
 };

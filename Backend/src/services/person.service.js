@@ -164,6 +164,51 @@ const rollbackSafely = async (connection) => {
   }
 };
 
+// A person's gender determines the semantic label of relationship rows.
+// Every gender change must use the dedicated Admin correction endpoint, even
+// when the person currently has no relationship rows, so all gender changes
+// follow the same audited workflow.
+const normalizeGenderForComparison = (value) => {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  return normalized || null;
+};
+
+const preventGenderChangeWithExistingRelations = async (
+  connection,
+  personId,
+  currentGender,
+  nextGender
+) => {
+  if (
+    normalizeGenderForComparison(currentGender) ===
+    normalizeGenderForComparison(nextGender)
+  ) {
+    return;
+  }
+
+  const [relations] = await connection.execute(
+    `SELECT Relation_Id
+     FROM family_relation
+     WHERE Person_Id = ?
+        OR Related_Person_Id = ?
+     LIMIT 1
+     FOR UPDATE`,
+    [personId, personId]
+  );
+
+  if (relations.length > 0) {
+    throw createError(
+      "This person has existing relationships. Use the Admin gender-correction workflow so reciprocal relationship labels and audit history are updated together.",
+      409
+    );
+  }
+
+  throw createError(
+    "Gender changes must use the Admin gender-correction workflow so the change is recorded in audit history.",
+    409
+  );
+};
+
 // ==========================================
 // NORMALIZE PERSON INPUT
 // ==========================================
@@ -573,11 +618,45 @@ const addPersonToFamily = async (
 
 const getPeopleByFamilyId = async (
   familyId,
-  { accessContext } = {}
+  { accessContext, page = 1, limit = 50 } = {}
 ) => {
   const id = parsePositiveId(familyId, "familyId");
   const access = normalizePersonAccess(accessContext);
+  const parsePaginationInteger = (value, fieldName, maximum = Number.MAX_SAFE_INTEGER) => {
+    let parsed;
 
+    if (typeof value === "number") {
+      parsed = value;
+    } else if (typeof value === "string" && /^\d+$/.test(value)) {
+      parsed = Number(value);
+    } else {
+      throw createError(`${fieldName} must be a positive integer`, 400);
+    }
+
+    if (
+      !Number.isSafeInteger(parsed) ||
+      parsed < 1 ||
+      parsed > maximum
+    ) {
+      if (fieldName === "limit") {
+        throw createError("Limit must be an integer between 1 and 100", 400);
+      }
+
+      throw createError("Page must be a positive integer", 400);
+    }
+
+    return parsed;
+  };
+
+  const validPage = parsePaginationInteger(page, "page");
+  const validLimit = parsePaginationInteger(limit, "limit", 100);
+
+  const offset = (validPage - 1) * validLimit;
+  if (!Number.isSafeInteger(offset)) {
+    throw createError("Requested page is too large", 400);
+  }
+
+  // Users may request only families in their server-derived access scope.
   if (!access.isGlobal && !access.familyIds.includes(id)) {
     throw createError("Family not found", 404);
   }
@@ -594,48 +673,84 @@ const getPeopleByFamilyId = async (
     throw createError("Family not found", 404);
   }
 
-  if (!access.isGlobal && access.personIds.length === 0) {
-    return [];
-  }
+  let totalMembers = 0;
+  let people = [];
 
-  const peopleById = new Map();
-  const batches = access.isGlobal
-    ? [null]
-    : Array.from(
-        { length: Math.ceil(access.personIds.length / PERSON_READ_BATCH_SIZE) },
-        (_, index) => access.personIds.slice(
-          index * PERSON_READ_BATCH_SIZE,
-          (index + 1) * PERSON_READ_BATCH_SIZE
-        )
-      );
-
-  for (const batch of batches) {
-    const params = [id];
-    let personFilter = "";
-
-    if (!access.isGlobal) {
-      if (!batch || batch.length === 0) continue;
-      personFilter = ` AND Person_Id IN (${createPlaceholders(batch.length)})`;
-      params.push(...batch);
-    }
-
-    const [people] = await db.execute(
-      `SELECT
-         ${getPersonSelectColumns(access.isGlobal)}
+  if (access.isGlobal) {
+    // Admin can read every member, including private fields.
+    const [countRows] = await db.execute(
+      `SELECT COUNT(*) AS totalMembers
        FROM person
-       WHERE Family_Id = ?${personFilter}
-       ORDER BY Person_Id ASC`,
-      params
+       WHERE Family_Id = ?`,
+      [id]
     );
 
-    for (const person of people) {
-      peopleById.set(Number(person.personId), person);
+    totalMembers = Number(countRows[0]?.totalMembers || 0);
+
+    const [rows] = await db.execute(
+      `SELECT
+         ${getPersonSelectColumns(true)}
+       FROM person
+       WHERE Family_Id = ?
+       ORDER BY Person_Id ASC
+       LIMIT ? OFFSET ?`,
+      [id, validLimit, offset]
+    );
+
+    people = rows;
+  } else {
+    // Resolve only IDs inside the already-authorized person scope. Fetching
+    // IDs in bounded batches avoids an oversized IN clause. Full person rows
+    // are fetched only for the requested page.
+    if (access.personIds.length > 0) {
+      const authorizedIds = [...new Set(access.personIds)].sort((a, b) => a - b);
+      const matchingIds = [];
+
+      for (let index = 0; index < authorizedIds.length; index += PERSON_READ_BATCH_SIZE) {
+        const batch = authorizedIds.slice(index, index + PERSON_READ_BATCH_SIZE);
+        const [rows] = await db.execute(
+          `SELECT Person_Id
+           FROM person
+           WHERE Family_Id = ?
+             AND Person_Id IN (${createPlaceholders(batch.length)})`,
+          [id, ...batch]
+        );
+
+        for (const row of rows) matchingIds.push(Number(row.Person_Id));
+      }
+
+      matchingIds.sort((a, b) => a - b);
+      totalMembers = matchingIds.length;
+      const pageIds = matchingIds.slice(offset, offset + validLimit);
+
+      if (pageIds.length > 0) {
+        const [rows] = await db.execute(
+          `SELECT
+             ${getPersonSelectColumns(false)}
+           FROM person
+           WHERE Family_Id = ?
+             AND Person_Id IN (${createPlaceholders(pageIds.length)})
+           ORDER BY Person_Id ASC`,
+          [id, ...pageIds]
+        );
+        people = rows;
+      }
     }
   }
 
-  return [...peopleById.values()].sort(
-    (a, b) => Number(a.personId) - Number(b.personId)
-  );
+  const totalPages = Math.ceil(totalMembers / validLimit);
+
+  return {
+    people,
+    totalMembers,
+    pagination: {
+      page: validPage,
+      limit: validLimit,
+      totalPages,
+      hasNextPage: validPage < totalPages,
+      hasPreviousPage: validPage > 1 && totalPages > 0,
+    },
+  };
 };
 
 // ==========================================
@@ -660,7 +775,7 @@ const updatePerson = async (
 
     // Lock and verify person record.
     const [existingRows] = await connection.execute(
-      `SELECT Person_Id
+      `SELECT Person_Id, Gender
        FROM person
        WHERE Person_Id = ?
        LIMIT 1
@@ -671,6 +786,15 @@ const updatePerson = async (
     if (existingRows.length === 0) {
       throw createError("Person not found", 404);
     }
+
+    // Changing Gender without rebuilding the relationship pair can leave
+    // invalid labels such as a female person recorded as "Father".
+    await preventGenderChangeWithExistingRelations(
+      connection,
+      id,
+      existingRows[0].Gender,
+      person.gender
+    );
 
     // Validate master-data references.
     await validateMasterReferences(

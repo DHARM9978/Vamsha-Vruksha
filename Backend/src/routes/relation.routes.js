@@ -1,79 +1,36 @@
-
 const express = require("express");
 
 const relationController = require("../controllers/relation.controller");
-
 const authenticate = require("../middleware/auth.middleware");
 const authorizeRoles = require("../middleware/role.middleware");
-
-const {
-  loadFamilyAccess,
-} = require("../middleware/familyAccess.middleware");
-
-const {
-  validateCreateRelation,
-  validateUpdateRelation,
-} = require("../validators/relation.validator");
+const { loadFamilyAccess } = require("../middleware/familyAccess.middleware");
 
 const router = express.Router();
 
-// ======================================================
-// AUTHENTICATION
-// All relationship APIs require authentication.
-// ======================================================
-
+// Every relationship endpoint requires an authenticated account.
 router.use(authenticate);
 
-// ======================================================
-// 1. GET PERSON RELATIONSHIPS
-// GET /api/persons/:personId/relations
-//
-// Admin:
-//   - Can view relationships globally.
-//
-// Ordinary User:
-//   - Must have a family access context.
-//   - Can view only relationships where both people are
-//     inside the authorized extended-family network.
-// ======================================================
-
+// Users can read only relationships within their authorized family network.
+// The service also applies row-level filtering using the loaded access context.
 router.get(
   "/persons/:personId/relations",
   loadFamilyAccess,
   relationController.getPersonRelations
 );
 
-// ======================================================
-// 2. ADD RELATIONSHIP
-// POST /api/persons/:personId/relations
-// Only Admin can add relationships.
-// ======================================================
-
+// Relationship mutations are restricted to Admin accounts. The service
+// validates person IDs, relationship types, reciprocal rows and graph integrity.
 router.post(
   "/persons/:personId/relations",
   authorizeRoles("Admin"),
-  validateCreateRelation,
   relationController.addRelation
 );
-
-// ======================================================
-// 3. UPDATE RELATIONSHIP
-// PUT /api/relations/:relationId
-// Only Admin can update relationships.
-// ======================================================
 
 router.put(
   "/relations/:relationId",
   authorizeRoles("Admin"),
-  validateUpdateRelation,
   relationController.updateRelation
 );
-
-// ======================================================
-// 4. DELETE RELATIONSHIP
-// DELETE /api/relations/:relationId
-// Only Admin can delete relationships.
-// ======================================================
 
 router.delete(
   "/relations/:relationId",
@@ -81,8 +38,11 @@ router.delete(
   relationController.deleteRelation
 );
 
-// ======================================================
-// EXPORT ROUTER
-// ======================================================
+// Relationship correction history is Admin-only.
+router.get(
+  "/persons/:personId/relationship-history",
+  authorizeRoles("Admin"),
+  relationController.getPersonRelationHistory
+);
 
 module.exports = router;

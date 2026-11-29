@@ -258,11 +258,13 @@ export const api = {
 
   delete<T>(
     endpoint: string,
+    body?: unknown,
     options: Omit<ApiRequestOptions, "body" | "method"> = {}
   ): Promise<T> {
     return request<T>(endpoint, {
       ...options,
       method: "DELETE",
+      body,
     });
   },
 };

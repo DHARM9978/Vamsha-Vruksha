@@ -14,6 +14,7 @@ const {
 const {
   validatePersonPayload,
 } = require("../validators/person.validator");
+const { validateGenderCorrection } = require("../validators/relation.validator");
 
 const router = express.Router();
 
@@ -64,6 +65,16 @@ router.put(
   authorizeRoles("Admin"),
   validatePersonPayload,
   personController.updatePerson
+);
+
+// PATCH /api/persons/:personId/gender-correction
+// Admin-only: updates the person's gender, recalculates reciprocal relationship
+// labels, and writes a GENDER_CORRECTION audit record in one transaction.
+router.patch(
+  "/persons/:personId/gender-correction",
+  authorizeRoles("Admin"),
+  validateGenderCorrection,
+  personController.correctPersonGender
 );
 
 // DELETE /api/persons/:personId

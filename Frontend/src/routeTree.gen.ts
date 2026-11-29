@@ -29,6 +29,7 @@ import { Route as AppPeopleEditRouteImport } from './routes/app.people.edit'
 import { Route as AppPeopleNewRouteImport } from './routes/app.people.new'
 import { Route as AppRelationsEditRouteImport } from './routes/app.relations.edit'
 import { Route as AppRelationsNewRouteImport } from './routes/app.relations.new'
+import { Route as AppUsersFamilyLinksRouteImport } from './routes/app.users.family-links'
 import { Route as AppUsersNewRouteImport } from './routes/app.users.new'
 
 const PublicRoute = PublicRouteImport.update({
@@ -130,6 +131,11 @@ const AppRelationsNewRoute = AppRelationsNewRouteImport.update({
   path: '/relations/new',
   getParentRoute: () => AppRoute,
 } as any)
+const AppUsersFamilyLinksRoute = AppUsersFamilyLinksRouteImport.update({
+  id: '/users/family-links',
+  path: '/users/family-links',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppUsersNewRoute = AppUsersNewRouteImport.update({
   id: '/users/new',
   path: '/users/new',
@@ -156,6 +162,7 @@ export interface FileRoutesByFullPath {
   '/app/people/new': typeof AppPeopleNewRoute
   '/app/relations/edit': typeof AppRelationsEditRoute
   '/app/relations/new': typeof AppRelationsNewRoute
+  '/app/users/family-links': typeof AppUsersFamilyLinksRoute
   '/app/users/new': typeof AppUsersNewRoute
 }
 export interface FileRoutesByTo {
@@ -177,6 +184,7 @@ export interface FileRoutesByTo {
   '/app/people/new': typeof AppPeopleNewRoute
   '/app/relations/edit': typeof AppRelationsEditRoute
   '/app/relations/new': typeof AppRelationsNewRoute
+  '/app/users/family-links': typeof AppUsersFamilyLinksRoute
   '/app/users/new': typeof AppUsersNewRoute
 }
 export interface FileRoutesById {
@@ -201,6 +209,7 @@ export interface FileRoutesById {
   '/app/people/new': typeof AppPeopleNewRoute
   '/app/relations/edit': typeof AppRelationsEditRoute
   '/app/relations/new': typeof AppRelationsNewRoute
+  '/app/users/family-links': typeof AppUsersFamilyLinksRoute
   '/app/users/new': typeof AppUsersNewRoute
 }
 export interface FileRouteTypes {
@@ -225,6 +234,7 @@ export interface FileRouteTypes {
     | '/app/people/new'
     | '/app/relations/edit'
     | '/app/relations/new'
+    | '/app/users/family-links'
     | '/app/users/new'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -246,6 +256,7 @@ export interface FileRouteTypes {
     | '/app/people/new'
     | '/app/relations/edit'
     | '/app/relations/new'
+    | '/app/users/family-links'
     | '/app/users/new'
   id:
     | '__root__'
@@ -269,6 +280,7 @@ export interface FileRouteTypes {
     | '/app/people/new'
     | '/app/relations/edit'
     | '/app/relations/new'
+    | '/app/users/family-links'
     | '/app/users/new'
   fileRoutesById: FileRoutesById
 }
@@ -419,6 +431,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppRelationsNewRouteImport
       parentRoute: typeof AppRoute
     }
+    '/app/users/family-links': {
+      id: '/app/users/family-links'
+      path: '/users/family-links'
+      fullPath: '/app/users/family-links'
+      preLoaderRoute: typeof AppUsersFamilyLinksRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/app/users/new': {
       id: '/app/users/new'
       path: '/users/new'
@@ -463,6 +482,7 @@ interface AppRouteChildren {
   AppPeopleNewRoute: typeof AppPeopleNewRoute
   AppRelationsEditRoute: typeof AppRelationsEditRoute
   AppRelationsNewRoute: typeof AppRelationsNewRoute
+  AppUsersFamilyLinksRoute: typeof AppUsersFamilyLinksRoute
   AppUsersNewRoute: typeof AppUsersNewRoute
 }
 
@@ -479,6 +499,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppPeopleNewRoute: AppPeopleNewRoute,
   AppRelationsEditRoute: AppRelationsEditRoute,
   AppRelationsNewRoute: AppRelationsNewRoute,
+  AppUsersFamilyLinksRoute: AppUsersFamilyLinksRoute,
   AppUsersNewRoute: AppUsersNewRoute,
 }
 

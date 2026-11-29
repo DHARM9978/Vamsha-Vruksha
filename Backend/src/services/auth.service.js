@@ -510,6 +510,11 @@ const resendSignupOtp = async ({ email }) => {
 // 4. LOGIN USER
 // ==========================================
 
+// This endpoint performs automatic role detection.
+// It looks up the account by email/mobile, verifies the password,
+// and uses the role stored in the database when issuing the JWT.
+// The frontend continues to receive the same { token, user } shape
+// for both Admin and User accounts.
 const loginUser = async ({
   identifier,
   password
@@ -541,7 +546,9 @@ const loginUser = async ({
     );
   }
 
-  const [users] = await db.execute(
+  // Do not filter by role here. The role is determined from the
+  // matched database record, not supplied or trusted from the client.
+  const [accounts] = await db.execute(
     `SELECT
        user_id,
        user_name,
@@ -556,7 +563,6 @@ const loginUser = async ({
        user_email = ?
        OR user_phone_number = ?
      )
-       AND role = 'User'
      LIMIT 1`,
     [
       loginIdentifier.toLowerCase(),
@@ -564,18 +570,26 @@ const loginUser = async ({
     ]
   );
 
-  if (users.length === 0) {
+  if (accounts.length === 0) {
     throw createError(
       "Invalid email/phone number or password",
       401
     );
   }
 
-  const user = users[0];
+  const account = accounts[0];
+
+  // Only the roles supported by this application may authenticate.
+  if (account.role !== "Admin" && account.role !== "User") {
+    throw createError(
+      "This account role is not permitted to sign in",
+      403
+    );
+  }
 
   const passwordMatches = await bcrypt.compare(
     password,
-    user.password
+    account.password
   );
 
   if (!passwordMatches) {
@@ -585,28 +599,28 @@ const loginUser = async ({
     );
   }
 
-  if (Number(user.is_verified) !== 1) {
+  if (Number(account.is_verified) !== 1) {
     throw createError(
       "Please verify your email before logging in",
       403
     );
   }
 
-  const tokenVersion = Number(user.token_version);
+  const tokenVersion = Number(account.token_version);
 
   if (
     !Number.isSafeInteger(tokenVersion) ||
     tokenVersion < 0
   ) {
     throw new Error(
-      "Invalid token_version stored for user account"
+      "Invalid token_version stored for account"
     );
   }
 
   const token = jwt.sign(
     {
-      userId: user.user_id,
-      role: user.role,
+      userId: account.user_id,
+      role: account.role,
       tokenVersion
     },
     process.env.JWT_SECRET,
@@ -616,14 +630,16 @@ const loginUser = async ({
     }
   );
 
+  // Keep the existing response contract so the current frontend
+  // can map either database role without changing signup/reset flows.
   return {
     token,
     user: {
-      userId: user.user_id,
-      userName: user.user_name,
-      email: user.user_email,
-      phone: user.user_phone_number,
-      role: user.role
+      userId: account.user_id,
+      userName: account.user_name,
+      email: account.user_email,
+      phone: account.user_phone_number,
+      role: account.role
     }
   };
 };

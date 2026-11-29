@@ -102,7 +102,10 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     title: "Users",
-    items: [{ label: "Add Admin/User", to: "/app/users/new", icon: Users, adminOnly: true }],
+    items: [
+      { label: "Add Admin/User", to: "/app/users/new", icon: Users, adminOnly: true },
+      { label: "Family Account Links", to: "/app/users/family-links", icon: Users, adminOnly: true },
+    ],
   },
 ];
 

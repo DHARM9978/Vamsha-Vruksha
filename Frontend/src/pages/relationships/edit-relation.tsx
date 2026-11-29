@@ -7,6 +7,7 @@ import {
   Network,
   Pencil,
   RefreshCw,
+  History,
   Search,
   Trash2,
   X,
@@ -27,6 +28,8 @@ import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import { api, type ApiResponse } from "@/lib/api-client";
+import { fetchAllFamilies } from "@/lib/family-api";
+import { fetchAllFamilyPeople } from "@/lib/person-api";
 import type { RelationType } from "@/types";
 import { RELATION_LABELS } from "@/types";
 
@@ -76,19 +79,39 @@ interface BackendRelation {
   };
 }
 
-interface FamiliesResponse {
-  totalFamilies: number;
-  families: BackendFamily[];
-}
-
-interface FamilyPeopleResponse {
-  totalMembers: number;
-  people: BackendPerson[];
-}
 
 interface PersonRelationsResponse {
   totalRelations: number;
   relations: BackendRelation[];
+}
+
+interface RelationAuditSnapshotItem {
+  relationId: number;
+  personId: number;
+  relatedPersonId: number;
+  relationType: BackendRelationType;
+}
+
+interface BackendRelationAudit {
+  auditId: number;
+  action: "UPDATE" | "DELETE";
+  referenceRelationId: number | null;
+  oldPersonId: number | null;
+  oldRelatedPersonId: number | null;
+  newPersonId: number | null;
+  newRelatedPersonId: number | null;
+  oldSnapshot: RelationAuditSnapshotItem[] | null;
+  newSnapshot: RelationAuditSnapshotItem[] | null;
+  reason: string;
+  actorUserId: number;
+  actorRole: string;
+  actorName: string | null;
+  createdAt: string;
+}
+
+interface PersonRelationHistoryResponse {
+  totalChanges: number;
+  history: BackendRelationAudit[];
 }
 
 const BACKEND_TO_FRONTEND: Record<BackendRelationType, RelationType> = {
@@ -161,6 +184,11 @@ export function EditRelationPage() {
   const [targetMembersLoading, setTargetMembersLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deletingRelationId, setDeletingRelationId] = useState<string | null>(null);
+  const [editReason, setEditReason] = useState("");
+  const [historyVisible, setHistoryVisible] = useState(false);
+  const [historyRows, setHistoryRows] = useState<BackendRelationAudit[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
 
   const filteredFamilies = useMemo(() => {
     const query = familySearch.trim().toLowerCase();
@@ -201,11 +229,8 @@ export function EditRelationPage() {
     async function loadFamilies() {
       setFamiliesLoading(true);
       try {
-        const response = await api.get<ApiResponse<FamiliesResponse>>("/families");
-        if (!response.success || !Array.isArray(response.data?.families)) {
-          throw new Error(response.message || "Could not load families.");
-        }
-        if (!cancelled) setFamilies(response.data.families);
+        const response = await fetchAllFamilies<BackendFamily>();
+        if (!cancelled) setFamilies(response);
       } catch (error) {
         if (!cancelled) {
           toast.error(error instanceof Error ? error.message : "Could not load families.");
@@ -237,15 +262,15 @@ export function EditRelationPage() {
       setRelations([]);
       setRelationsError("");
       setEditingRelation(null);
+      setHistoryVisible(false);
+      setHistoryRows([]);
+      setHistoryError("");
 
       try {
-        const response = await api.get<ApiResponse<FamilyPeopleResponse>>(
-          `/families/${encodeURIComponent(String(selectedFamily!.familyId))}/persons`,
+        const people = await fetchAllFamilyPeople<BackendPerson>(
+          selectedFamily!.familyId,
         );
-        if (!response.success || !Array.isArray(response.data?.people)) {
-          throw new Error(response.message || "Could not load family members.");
-        }
-        if (!cancelled) setMembers(response.data.people);
+        if (!cancelled) setMembers(people);
       } catch (error) {
         if (!cancelled) {
           setMembers([]);
@@ -315,13 +340,10 @@ export function EditRelationPage() {
       setTargetMembers([]);
 
       try {
-        const response = await api.get<ApiResponse<FamilyPeopleResponse>>(
-          `/families/${encodeURIComponent(targetFamilyId)}/persons`,
+        const people = await fetchAllFamilyPeople<BackendPerson>(
+          targetFamilyId,
         );
-        if (!response.success || !Array.isArray(response.data?.people)) {
-          throw new Error(response.message || "Could not load members of the selected family.");
-        }
-        if (!cancelled) setTargetMembers(response.data.people);
+        if (!cancelled) setTargetMembers(people);
       } catch (error) {
         if (!cancelled) {
           toast.error(error instanceof Error ? error.message : "Could not load family members.");
@@ -347,12 +369,42 @@ export function EditRelationPage() {
     setRelations(response.data.relations);
   }
 
+  async function loadRelationHistory(personId: number | string) {
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const response = await api.get<ApiResponse<PersonRelationHistoryResponse>>(
+        `/persons/${encodeURIComponent(String(personId))}/relationship-history?limit=100`,
+      );
+      if (!response.success || !Array.isArray(response.data?.history)) {
+        throw new Error(response.message || "Could not load relationship correction history.");
+      }
+      setHistoryRows(response.data.history);
+    } catch (error) {
+      const message = error instanceof Error
+        ? error.message
+        : "Could not load relationship correction history.";
+      setHistoryError(message);
+      toast.error(message);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  function formatAuditSnapshot(snapshot: RelationAuditSnapshotItem[] | null) {
+    if (!snapshot || snapshot.length === 0) return "No relationship remains.";
+    return snapshot.map((item) =>
+      `Person #${item.personId} — ${item.relationType} → Person #${item.relatedPersonId}`,
+    ).join(" | ");
+  }
+
   function startEditing(relation: BackendRelation) {
     const mappedType = BACKEND_TO_FRONTEND[relation.relationType];
     setEditingRelation(relation);
     setEditRelationType(mappedType);
     setTargetFamilyId(String(relation.relatedPerson.familyId));
     setTargetPersonId(String(relation.relatedPersonId));
+    setEditReason("");
   }
 
   function cancelEditing() {
@@ -361,6 +413,7 @@ export function EditRelationPage() {
     setTargetFamilyId("");
     setTargetPersonId("");
     setTargetMembers([]);
+    setEditReason("");
   }
 
   function handleRelationTypeChange(value: string) {
@@ -405,6 +458,10 @@ export function EditRelationPage() {
       toast.error("Non-spouse relationships must be within the same family.");
       return;
     }
+    if (editReason.trim().length < 5 || editReason.trim().length > 500) {
+      toast.error("Enter a correction reason between 5 and 500 characters.");
+      return;
+    }
 
     setSaving(true);
     try {
@@ -415,6 +472,7 @@ export function EditRelationPage() {
           personId: selectedPerson.personId,
           relatedPersonId: Number(targetPersonId),
           relationType: FRONTEND_TO_BACKEND[editRelationType],
+          reason: editReason.trim(),
         },
       );
 
@@ -437,8 +495,17 @@ export function EditRelationPage() {
 
   async function handleDelete(relation: BackendRelation) {
     const relatedName = getPersonName(relation.relatedPerson);
+    const reason = window.prompt(
+      `Why are you removing the relationship between ${getPersonName(selectedPerson)} and ${relatedName}? (5–500 characters)`,
+    );
+    if (reason === null) return;
+    if (reason.trim().length < 5 || reason.trim().length > 500) {
+      toast.error("Enter a removal reason between 5 and 500 characters.");
+      return;
+    }
+
     const confirmed = window.confirm(
-      `Delete the ${relation.relationType} relationship between ${getPersonName(selectedPerson)} and ${relatedName}? The reverse relationship will also be deleted.`,
+      `Remove the ${relation.relationType} relationship between ${getPersonName(selectedPerson)} and ${relatedName}? The reverse relationship will also be removed. This action will be recorded in correction history.`,
     );
     if (!confirmed) return;
 
@@ -446,6 +513,7 @@ export function EditRelationPage() {
     try {
       const response = await api.delete<ApiResponse<{ relationId: number | string }>>(
         `/relations/${relation.relationId}`,
+        { reason: reason.trim() },
       );
       if (!response.success) {
         throw new Error(response.message || "Could not delete relationship.");
@@ -615,9 +683,26 @@ export function EditRelationPage() {
                     Relationships of <span className="font-semibold text-foreground">{getPersonName(selectedPerson)}</span>
                   </p>
                 </div>
-                <Button type="button" variant="outline" size="sm" onClick={() => void navigate({ to: "/app/relations/new" })}>
-                  <Network className="size-4" /> Add relation
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const nextVisible = !historyVisible;
+                      setHistoryVisible(nextVisible);
+                      if (nextVisible && selectedPerson) {
+                        void loadRelationHistory(selectedPerson.personId);
+                      }
+                    }}
+                  >
+                    <History className="size-4" />
+                    {historyVisible ? "Hide correction history" : "Correction history"}
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void navigate({ to: "/app/relations/new" })}>
+                    <Network className="size-4" /> Add relation
+                  </Button>
+                </div>
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -737,6 +822,22 @@ export function EditRelationPage() {
                             </p>
                           )}
 
+                          <FormField
+                            label="Correction reason"
+                            htmlFor={`edit-rel-reason-${relation.relationId}`}
+                            required
+                            hint="This reason is saved in the relationship correction history."
+                          >
+                            <Input
+                              id={`edit-rel-reason-${relation.relationId}`}
+                              value={editReason}
+                              onChange={(event) => setEditReason(event.target.value)}
+                              placeholder="Explain why this relationship is being corrected"
+                              maxLength={500}
+                              disabled={saving}
+                            />
+                          </FormField>
+
                           <div className="flex justify-end gap-2">
                             <Button type="button" variant="outline" onClick={cancelEditing} disabled={saving}>Cancel</Button>
                             <Button type="button" onClick={() => void handleSaveEdit()} disabled={saving || targetMembersLoading}>
@@ -749,6 +850,64 @@ export function EditRelationPage() {
                     </div>
                   );
                 })
+              )}
+
+              {historyVisible && (
+                <div className="space-y-3 border-t border-border pt-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-semibold">Relationship correction history</h3>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={historyLoading}
+                      onClick={() => selectedPerson && void loadRelationHistory(selectedPerson.personId)}
+                    >
+                      <RefreshCw className={`size-4 ${historyLoading ? "animate-spin" : ""}`} />
+                      Refresh
+                    </Button>
+                  </div>
+                  {historyLoading ? (
+                    <Skeleton className="h-20 w-full rounded-xl" />
+                  ) : historyError ? (
+                    <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                      {historyError}
+                    </p>
+                  ) : historyRows.length === 0 ? (
+                    <p className="rounded-lg border border-dashed border-border p-4 text-center text-sm text-muted-foreground">
+                      No relationship corrections have been recorded for this person.
+                    </p>
+                  ) : (
+                    historyRows.map((entry) => (
+                      <div key={entry.auditId} className="rounded-lg border border-border p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-semibold">
+                            {entry.action === "UPDATE" ? "Relationship corrected" : "Relationship removed"}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {new Date(entry.createdAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Admin: {entry.actorName || `User #${entry.actorUserId}`}
+                        </p>
+                        <p className="mt-2 text-sm">
+                          <span className="font-medium">Reason:</span> {entry.reason}
+                        </p>
+                        <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
+                          <div className="rounded-md bg-muted/50 p-2">
+                            <p className="mb-1 font-semibold">Before</p>
+                            <p className="break-words">{formatAuditSnapshot(entry.oldSnapshot)}</p>
+                          </div>
+                          <div className="rounded-md bg-muted/50 p-2">
+                            <p className="mb-1 font-semibold">After</p>
+                            <p className="break-words">{formatAuditSnapshot(entry.newSnapshot)}</p>
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
               )}
             </CardContent>
           </Card>

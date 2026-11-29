@@ -1,5 +1,5 @@
-
 const personService = require("../services/person.service");
+const relationService = require("../services/relation.service");
 const asyncHandler = require("../utils/asyncHandler");
 
 // Family access must be loaded by the route middleware before
@@ -46,10 +46,12 @@ const addPersonToFamily = asyncHandler(async (req, res) => {
 const getPeopleByFamilyId = asyncHandler(async (req, res) => {
   const accessContext = requireFamilyAccessContext(req);
 
-  const people = await personService.getPeopleByFamilyId(
+  const result = await personService.getPeopleByFamilyId(
     req.params.familyId,
     {
       accessContext,
+      page: req.query.page === undefined ? 1 : req.query.page,
+      limit: req.query.limit === undefined ? 50 : req.query.limit,
     }
   );
 
@@ -59,8 +61,9 @@ const getPeopleByFamilyId = asyncHandler(async (req, res) => {
     success: true,
     message: "Family members retrieved successfully",
     data: {
-      totalMembers: people.length,
-      people,
+      totalMembers: result.totalMembers,
+      people: result.people,
+      pagination: result.pagination,
     },
   });
 });
@@ -103,6 +106,25 @@ const updatePerson = asyncHandler(async (req, res) => {
   });
 });
 
+
+// ADMIN GENDER CORRECTION
+// Recalculates both directions of all gender-dependent relationships.
+const correctPersonGender = asyncHandler(async (req, res) => {
+  const result = await relationService.correctPersonGender(
+    req.params.personId,
+    req.body,
+    req.user
+  );
+
+  setPrivateResponseHeaders(res);
+
+  return res.status(200).json({
+    success: true,
+    message: result.message,
+    data: { correction: result },
+  });
+});
+
 // DELETE PERSON — Admin only
 
 const deletePerson = asyncHandler(async (req, res) => {
@@ -127,5 +149,6 @@ module.exports = {
   getPeopleByFamilyId,
   getPersonById,
   updatePerson,
+  correctPersonGender,
   deletePerson,
 };

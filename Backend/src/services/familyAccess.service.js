@@ -1,4 +1,3 @@
-
 const db = require("../config/db");
 const logger = require("../utils/logger");
 
@@ -11,7 +10,13 @@ const RELATION_TYPES = Object.freeze({
 
 const RELATION_QUERY_BATCH_SIZE = 150;
 const PERSON_QUERY_BATCH_SIZE = 500;
+
+// Hard limits for ordinary-user access-context expansion.
+// Admin access remains global and does not use these limits.
 const MAX_BLOODLINE_PEOPLE = 5000;
+const MAX_SPOUSE_PEOPLE = 5000;
+const MAX_EXTENDED_PEOPLE = 10000;
+const MAX_RELATIONSHIPS_PER_QUERY = 10000;
 
 const createError = (
   message,
@@ -81,6 +86,29 @@ const sameFamily = (firstFamilyId, secondFamilyId) => {
 const createPlaceholders = (count) =>
   Array.from({ length: count }, () => "?").join(",");
 
+const addSpousePersonId = (
+  spousePersonIds,
+  bloodlinePersonIds,
+  personId
+) => {
+  if (bloodlinePersonIds.has(personId)) {
+    return;
+  }
+
+  if (
+    !spousePersonIds.has(personId) &&
+    spousePersonIds.size >= MAX_SPOUSE_PEOPLE
+  ) {
+    throw createError(
+      `The family network exceeds the configured limit of ${MAX_SPOUSE_PEOPLE} directly connected spouses. Ask an Admin to review the family relationships.`,
+      413,
+      "FAMILY_SPOUSE_LIMIT_EXCEEDED"
+    );
+  }
+
+  spousePersonIds.add(personId);
+};
+
 // ======================================================
 // GET CURRENT ACCOUNT FROM DATABASE
 // ======================================================
@@ -142,7 +170,8 @@ const findExistingPersonLink = async (userId) => {
        upl.user_id AS userId,
        upl.person_id AS personId,
        upl.link_method AS linkMethod,
-       p.Family_Id AS familyId
+       p.Family_Id AS familyId,
+       p.Email AS personEmail
      FROM user_person_link upl
      INNER JOIN person p
        ON p.Person_Id = upl.person_id
@@ -152,6 +181,53 @@ const findExistingPersonLink = async (userId) => {
   );
 
   return rows[0] || null;
+};
+
+// ======================================================
+// VALIDATE AN EXISTING USER-PERSON MAPPING
+// ======================================================
+
+const validateExistingPersonLink = (account, existingLink) => {
+  const linkMethod = String(existingLink.linkMethod || "")
+    .trim()
+    .toLowerCase();
+
+  // Admin-created mappings may intentionally have a different email.
+  // They remain valid because an Admin explicitly approved the mapping.
+  if (linkMethod === "admin_manual") {
+    return {
+      personId: Number(existingLink.personId),
+      linkMethod,
+    };
+  }
+
+  // Automatically-created mappings are valid only while the account
+  // email continues to match the linked person's current email.
+  if (linkMethod === "verified_email") {
+    if (
+      !account.email ||
+      normalizeEmail(existingLink.personEmail) !== account.email
+    ) {
+      throw createError(
+        "Your account email no longer matches the linked family member. Please contact an Admin to review and update your family link.",
+        409,
+        "FAMILY_PERSON_LINK_STALE"
+      );
+    }
+
+    return {
+      personId: Number(existingLink.personId),
+      linkMethod,
+    };
+  }
+
+  // Unknown or legacy mapping methods must not silently inherit the
+  // privileges of an Admin-approved mapping.
+  throw createError(
+    "Your family link requires Admin review before family access can be enabled.",
+    409,
+    "FAMILY_PERSON_LINK_REVIEW_REQUIRED"
+  );
 };
 
 // ======================================================
@@ -171,7 +247,9 @@ const resolvePersonLinkByVerifiedEmail = async (account) => {
   // LOWER/TRIM handles legacy values with inconsistent casing or spaces.
 
   const [matches] = await db.execute(
-    `SELECT Person_Id
+    `SELECT
+       Person_Id,
+       Family_Id
      FROM person
      WHERE Email IS NOT NULL
        AND TRIM(Email) <> ''
@@ -194,6 +272,17 @@ const resolvePersonLinkByVerifiedEmail = async (account) => {
       "Your email matches more than one family member. An Admin must resolve the correct person record before family access can be enabled.",
       409,
       "FAMILY_PERSON_LINK_AMBIGUOUS"
+    );
+  }
+
+  // Do not automatically link a person who is not assigned to a family.
+  // Duplicate-email detection above intentionally includes all matching
+  // person records so that an unassigned duplicate cannot be hidden.
+  if (!toPositiveIdOrNull(matches[0].Family_Id)) {
+    throw createError(
+      "The matching family member is not assigned to a family. Please contact an Admin to correct the family record before linking your account.",
+      403,
+      "PERSON_NOT_ASSIGNED_TO_FAMILY"
     );
   }
 
@@ -244,10 +333,22 @@ const resolvePersonLinkByVerifiedEmail = async (account) => {
     if (userLinkRows.length > 0) {
       await connection.commit();
 
+      // A mapping may have been created concurrently (for example by an
+      // Admin). Reload its method and linked-person email, then apply the
+      // same validation used by the normal existing-mapping path.
+      const existingLink = await findExistingPersonLink(account.userId);
+
+      if (!existingLink) {
+        throw createError(
+          "The family link changed while access was being resolved. Please try again.",
+          409,
+          "FAMILY_PERSON_LINK_CHANGED"
+        );
+      }
+
       return {
-        userId: Number(userLinkRows[0].user_id),
-        personId: Number(userLinkRows[0].person_id),
-        linkMethod: "existing",
+        userId: Number(existingLink.userId),
+        ...validateExistingPersonLink(account, existingLink),
       };
     }
 
@@ -255,9 +356,13 @@ const resolvePersonLinkByVerifiedEmail = async (account) => {
     // between lookup and insert cannot silently create a stale link.
 
     const [personRows] = await connection.execute(
-      `SELECT Person_Id
+      `SELECT
+         Person_Id,
+         Family_Id
        FROM person
        WHERE Person_Id = ?
+         AND Email IS NOT NULL
+         AND TRIM(Email) <> ''
          AND LOWER(TRIM(Email)) = ?
        LIMIT 1
        FOR UPDATE`,
@@ -269,6 +374,17 @@ const resolvePersonLinkByVerifiedEmail = async (account) => {
         "The matching family member email changed during linking. Please sign in again or contact an Admin.",
         409,
         "PERSON_EMAIL_CHANGED"
+      );
+    }
+
+    // Revalidate family assignment while holding the person row lock.
+    // This prevents automatic linking if the family assignment was removed
+    // after the initial email lookup.
+    if (!toPositiveIdOrNull(personRows[0].Family_Id)) {
+      throw createError(
+        "The matching family member is no longer assigned to a family. Please contact an Admin before linking your account.",
+        409,
+        "PERSON_FAMILY_ASSIGNMENT_CHANGED"
       );
     }
 
@@ -322,8 +438,7 @@ const resolvePersonLinkByVerifiedEmail = async (account) => {
       if (existing && Number(existing.personId) === personId) {
         return {
           userId: account.userId,
-          personId,
-          linkMethod: "existing",
+          ...validateExistingPersonLink(account, existing),
         };
       }
 
@@ -363,10 +478,25 @@ const resolveAnchorPerson = async (account) => {
   const existingLink = await findExistingPersonLink(account.userId);
 
   if (existingLink) {
-    return {
-      personId: Number(existingLink.personId),
-      linkMethod: existingLink.linkMethod || "admin_manual",
-    };
+    return validateExistingPersonLink(account, existingLink);
+  }
+
+  // An Admin unlink is an explicit access revocation. Do not silently
+  // recreate the mapping from a matching email on the next API request.
+  const [revocationRows] = await db.execute(
+    `SELECT user_id
+     FROM user_person_link_revocation
+     WHERE user_id = ?
+     LIMIT 1`,
+    [account.userId]
+  );
+
+  if (revocationRows.length > 0) {
+    throw createError(
+      "Your family access was removed by an Admin. Please contact an Admin if you need access restored.",
+      403,
+      "FAMILY_ACCESS_REVOKED"
+    );
   }
 
   return resolvePersonLinkByVerifiedEmail(account);
@@ -405,9 +535,18 @@ const fetchRelationshipsForPeople = async (personIds) => {
        WHERE fr.Person_Id IN (${placeholders})
           OR fr.Related_Person_Id IN (${placeholders})
 
-       ORDER BY fr.Relation_Id ASC`,
-      [...batch, ...batch]
+       ORDER BY fr.Relation_Id ASC
+       LIMIT ?`,
+      [...batch, ...batch, MAX_RELATIONSHIPS_PER_QUERY + 1]
     );
+
+    if (rows.length > MAX_RELATIONSHIPS_PER_QUERY) {
+      throw createError(
+        `A family relationship query exceeds the configured limit of ${MAX_RELATIONSHIPS_PER_QUERY} records. Ask an Admin to review the family relationships.`,
+        413,
+        "FAMILY_RELATIONSHIP_QUERY_LIMIT_EXCEEDED"
+      );
+    }
 
     for (const row of rows) {
       rowsByRelationId.set(
@@ -513,21 +652,49 @@ const fetchPersonFamilyRows = async (personIds) => {
 // FETCH ALL MEMBERS OF AUTHORIZED FAMILIES
 // ======================================================
 
-const fetchFamilyMemberIds = async (familyIds) => {
-  const personIds = new Set();
+const fetchFamilyMemberIds = async (
+  familyIds,
+  additionalPersonIds = []
+) => {
+  // Seed people that are directly connected to the bloodline but do not
+  // currently belong to one of the authorized family records. Members
+  // belonging to an authorized family are returned by the bounded query.
+  const personIds = new Set(additionalPersonIds);
+
+  if (personIds.size > MAX_EXTENDED_PEOPLE) {
+    throw createError(
+      `The extended family network exceeds the configured limit of ${MAX_EXTENDED_PEOPLE} people. Ask an Admin to review the family data.`,
+      413,
+      "FAMILY_EXTENDED_LIMIT_EXCEEDED"
+    );
+  }
 
   for (const batch of chunks(
     familyIds,
     PERSON_QUERY_BATCH_SIZE
   )) {
+    const remainingCapacity = MAX_EXTENDED_PEOPLE - personIds.size;
     const placeholders = createPlaceholders(batch.length);
 
+    // Fetch at most one row beyond the remaining capacity. Family IDs are
+    // unique and batches do not overlap, so family members are not counted
+    // repeatedly across batches.
     const [rows] = await db.execute(
       `SELECT Person_Id
        FROM person
-       WHERE Family_Id IN (${placeholders})`,
-      batch
+       WHERE Family_Id IN (${placeholders})
+       ORDER BY Person_Id ASC
+       LIMIT ?`,
+      [...batch, remainingCapacity + 1]
     );
+
+    if (rows.length > remainingCapacity) {
+      throw createError(
+        `The extended family network exceeds the configured limit of ${MAX_EXTENDED_PEOPLE} people. Ask an Admin to review the family data.`,
+        413,
+        "FAMILY_EXTENDED_LIMIT_EXCEEDED"
+      );
+    }
 
     for (const row of rows) {
       personIds.add(Number(row.Person_Id));
@@ -627,15 +794,19 @@ const buildUserAccessContext = async (account) => {
 
       if (normalized.kind === "spouse") {
         if (bloodlinePersonIds.has(firstId)) {
-          if (!bloodlinePersonIds.has(secondId)) {
-            spousePersonIds.add(secondId);
-          }
+          addSpousePersonId(
+            spousePersonIds,
+            bloodlinePersonIds,
+            secondId
+          );
         }
 
         if (bloodlinePersonIds.has(secondId)) {
-          if (!bloodlinePersonIds.has(firstId)) {
-            spousePersonIds.add(firstId);
-          }
+          addSpousePersonId(
+            spousePersonIds,
+            bloodlinePersonIds,
+            firstId
+          );
         }
 
         continue;
@@ -709,18 +880,20 @@ const buildUserAccessContext = async (account) => {
       continue;
     }
 
-    if (
-      bloodlinePersonIds.has(normalized.firstId) &&
-      !bloodlinePersonIds.has(normalized.secondId)
-    ) {
-      spousePersonIds.add(normalized.secondId);
+    if (bloodlinePersonIds.has(normalized.firstId)) {
+      addSpousePersonId(
+        spousePersonIds,
+        bloodlinePersonIds,
+        normalized.secondId
+      );
     }
 
-    if (
-      bloodlinePersonIds.has(normalized.secondId) &&
-      !bloodlinePersonIds.has(normalized.firstId)
-    ) {
-      spousePersonIds.add(normalized.firstId);
+    if (bloodlinePersonIds.has(normalized.secondId)) {
+      addSpousePersonId(
+        spousePersonIds,
+        bloodlinePersonIds,
+        normalized.firstId
+      );
     }
   }
 
@@ -763,14 +936,25 @@ const buildUserAccessContext = async (account) => {
   // directly connected spouses, but does not traverse the
   // marriages of collateral members in spouse-side families.
 
-  const spouseFamilyMemberIds =
-    await fetchFamilyMemberIds(familyIds);
+  // Directly connected identities without a valid authorized Family_Id
+  // are not returned by the family-membership query, so retain them as
+  // additional IDs while enforcing the total extended-person cap.
+  const authorizedFamilyIdSet = new Set(familyIds);
 
-  const extendedPersonIds = new Set([
-    ...allBloodlineIds,
-    ...spousePersonIds,
-    ...spouseFamilyMemberIds,
-  ]);
+  const identityIdsOutsideAuthorizedFamilies = allIdentityIds.filter(
+    (personId) => {
+      const personFamilyId = toPositiveIdOrNull(
+        identityPeople.get(personId)?.Family_Id
+      );
+
+      return !personFamilyId || !authorizedFamilyIdSet.has(personFamilyId);
+    }
+  );
+
+  const extendedPersonIds = await fetchFamilyMemberIds(
+    familyIds,
+    identityIdsOutsideAuthorizedFamilies
+  );
 
   // ====================================================
   // RETURN ORDINARY USER ACCESS CONTEXT
@@ -807,6 +991,8 @@ const buildUserAccessContext = async (account) => {
 
     limits: {
       maxBloodlinePeople: MAX_BLOODLINE_PEOPLE,
+      maxSpousePeople: MAX_SPOUSE_PEOPLE,
+      maxExtendedPeople: MAX_EXTENDED_PEOPLE,
       actualBloodlinePeople: bloodlinePersonIds.size,
       actualSpousePeople: spousePersonIds.size,
       actualExtendedPeople: extendedPersonIds.size,

@@ -43,6 +43,26 @@ const listUnlinkedUserAccounts = asyncHandler(async (req, res) => {
 });
 
 // ======================================================
+// GET LINKED USER ACCOUNTS
+// GET /api/admin/family-links/linked-users
+// ======================================================
+
+const listLinkedUserAccounts = asyncHandler(async (req, res) => {
+  sendNoStore(res);
+  const result = await adminFamilyLinkService.listLinkedUserAccounts({
+    adminId: getAuthenticatedAdminId(req),
+    page: req.query.page,
+    pageSize: req.query.pageSize,
+    search: req.query.search,
+  });
+  return res.status(200).json({
+    success: true,
+    message: "Linked User accounts retrieved successfully",
+    data: result,
+  });
+});
+
+// ======================================================
 // SEARCH PERSON RECORDS FOR LINKING
 // GET /api/admin/family-links/people?search=...&familyId=...
 // ======================================================
@@ -97,6 +117,24 @@ const linkUserToPerson = asyncHandler(async (req, res) => {
 });
 
 // ======================================================
+// UNLINK USER ACCOUNT FROM PERSON
+// DELETE /api/admin/family-links/users/:userId
+// ======================================================
+
+const unlinkUserFromPerson = asyncHandler(async (req, res) => {
+  sendNoStore(res);
+  const result = await adminFamilyLinkService.unlinkUserFromPerson({
+    adminId: getAuthenticatedAdminId(req),
+    userId: req.params.userId,
+  });
+  return res.status(200).json({
+    success: true,
+    message: "User account unlinked from family person successfully",
+    data: result,
+  });
+});
+
+// ======================================================
 // GET ACCOUNT-TO-PERSON LINK STATUS
 // GET /api/admin/family-links/users/:userId
 // ======================================================
@@ -126,7 +164,9 @@ const getUserPersonLink = asyncHandler(async (req, res) => {
 
 module.exports = {
   listUnlinkedUserAccounts,
+  listLinkedUserAccounts,
   searchPeopleForLinking,
   linkUserToPerson,
+  unlinkUserFromPerson,
   getUserPersonLink,
 };

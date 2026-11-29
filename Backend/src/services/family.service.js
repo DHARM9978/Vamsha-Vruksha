@@ -68,6 +68,35 @@ const rollbackSafely = async (connection) => {
   }
 };
 
+// Family profile updates must not bypass the audited Admin gender-correction
+// workflow. The family head's gender should be corrected from Edit Person,
+// where reciprocal relationship labels and the audit history are updated.
+const normalizeGenderForComparison = (value) => {
+  const normalized = String(value ?? "").trim().toLowerCase();
+
+  if (normalized === "male" || normalized === "m") return "male";
+  if (normalized === "female" || normalized === "f") return "female";
+
+  return normalized || null;
+};
+
+const preventHeadGenderChangeOutsideCorrection = (
+  currentGender,
+  nextGender
+) => {
+  if (
+    normalizeGenderForComparison(currentGender) ===
+    normalizeGenderForComparison(nextGender)
+  ) {
+    return;
+  }
+
+  throw createError(
+    "The family head's gender must be changed through Edit Person's Admin gender-correction workflow so all reciprocal relationship labels are recalculated and audited.",
+    409
+  );
+};
+
 // ==========================================
 // REFERENCE ID VALIDATION
 // ==========================================
@@ -641,11 +670,34 @@ const getFamilyByIdInternal = async (familyId, includePrivate) => {
 // 2. GET ALL FAMILIES
 // ==========================================
 
-const getAllFamilies = async ({ accessContext } = {}) => {
+const getAllFamilies = async ({ accessContext, page = 1, limit = 50 } = {}) => {
   const access = normalizeReadAccess(accessContext);
+  const validPage = Number(page);
+  const validLimit = Number(limit);
+
+  if (!Number.isSafeInteger(validPage) || validPage < 1) {
+    throw createError("Page must be a positive integer", 400);
+  }
+
+  if (!Number.isSafeInteger(validLimit) || validLimit < 1 || validLimit > 100) {
+    throw createError("Limit must be an integer between 1 and 100", 400);
+  }
+
+  const offset = (validPage - 1) * validLimit;
+  if (!Number.isSafeInteger(offset)) {
+    throw createError("Requested page is too large", 400);
+  }
+
+  let totalFamilies = 0;
+  let families = [];
 
   if (access.isGlobal) {
-    const [families] = await db.execute(
+    const [countRows] = await db.execute(
+      `SELECT COUNT(*) AS totalFamilies FROM family`
+    );
+    totalFamilies = Number(countRows[0]?.totalFamilies || 0);
+
+    const [rows] = await db.execute(
       `SELECT
          f.Family_Id AS familyId,
          f.Reference_Id AS referenceId,
@@ -670,66 +722,66 @@ const getAllFamilies = async ({ accessContext } = {}) => {
        FROM family f
        LEFT JOIN gothra g
          ON g.Gotra_Id = f.Gotra_Id
-       ORDER BY f.Family_Id DESC`
+       ORDER BY f.Family_Id DESC
+       LIMIT ? OFFSET ?`,
+      [validLimit, offset]
     );
 
-    return families;
-  }
+    families = rows;
+  } else {
+    const orderedFamilyIds = [...new Set(access.familyIds)]
+      .sort((a, b) => b - a);
+    totalFamilies = orderedFamilyIds.length;
+    const pageFamilyIds = orderedFamilyIds.slice(offset, offset + validLimit);
 
-  if (access.familyIds.length === 0) {
-    return [];
-  }
+    if (pageFamilyIds.length > 0) {
+      const [rows] = await db.execute(
+        `SELECT
+           f.Family_Id AS familyId,
+           f.Reference_Id AS referenceId,
+           f.Family_Name AS familyName,
+           f.Native_Place AS nativePlace,
+           f.Head_DOB AS headDob,
+           f.Gotra_Id AS gotraId,
+           g.Gotra_Name AS gotraName,
+           f.Created_At AS createdAt,
+           (
+             SELECT COUNT(*)
+             FROM person p
+             WHERE p.Family_Id = f.Family_Id
+           ) AS totalMembers,
+           (
+             SELECT CONCAT_WS(' ', hp.First_Name, hp.Last_Name)
+             FROM person hp
+             WHERE hp.Family_Id = f.Family_Id
+             ORDER BY hp.Person_Id ASC
+             LIMIT 1
+           ) AS headPersonName
+         FROM family f
+         LEFT JOIN gothra g
+           ON g.Gotra_Id = f.Gotra_Id
+         WHERE f.Family_Id IN (${createPlaceholders(pageFamilyIds.length)})
+         ORDER BY f.Family_Id DESC`,
+        pageFamilyIds
+      );
 
-  const resultById = new Map();
-
-  for (
-    let index = 0;
-    index < access.familyIds.length;
-    index += FAMILY_READ_BATCH_SIZE
-  ) {
-    const batch = access.familyIds.slice(
-      index,
-      index + FAMILY_READ_BATCH_SIZE
-    );
-
-    const [families] = await db.execute(
-      `SELECT
-         f.Family_Id AS familyId,
-         f.Reference_Id AS referenceId,
-         f.Family_Name AS familyName,
-         f.Native_Place AS nativePlace,
-         f.Head_DOB AS headDob,
-         f.Gotra_Id AS gotraId,
-         g.Gotra_Name AS gotraName,
-         f.Created_At AS createdAt,
-         (
-           SELECT COUNT(*)
-           FROM person p
-           WHERE p.Family_Id = f.Family_Id
-         ) AS totalMembers,
-         (
-           SELECT CONCAT_WS(' ', hp.First_Name, hp.Last_Name)
-           FROM person hp
-           WHERE hp.Family_Id = f.Family_Id
-           ORDER BY hp.Person_Id ASC
-           LIMIT 1
-         ) AS headPersonName
-       FROM family f
-       LEFT JOIN gothra g
-         ON g.Gotra_Id = f.Gotra_Id
-       WHERE f.Family_Id IN (${createPlaceholders(batch.length)})
-       ORDER BY f.Family_Id DESC`,
-      batch
-    );
-
-    for (const family of families) {
-      resultById.set(Number(family.familyId), family);
+      families = rows;
     }
   }
 
-  return [...resultById.values()].sort(
-    (a, b) => Number(b.familyId) - Number(a.familyId)
-  );
+  const totalPages = Math.ceil(totalFamilies / validLimit);
+
+  return {
+    families,
+    totalFamilies,
+    pagination: {
+      page: validPage,
+      limit: validLimit,
+      totalPages,
+      hasNextPage: validPage < totalPages,
+      hasPreviousPage: validPage > 1 && totalPages > 0,
+    },
+  };
 };
 
 // ==========================================
@@ -817,7 +869,7 @@ const updateFamily = async ({
 
     // Preserve the existing family-head convention.
     const [headPeople] = await connection.execute(
-      `SELECT Person_Id
+      `SELECT Person_Id, Gender
        FROM person
        WHERE Family_Id = ?
        ORDER BY Person_Id ASC
@@ -832,6 +884,13 @@ const updateFamily = async ({
         409
       );
     }
+
+    // Keep the family-head's stored relationship labels consistent with
+    // the person's gender. The head profile is updated through this method.
+    preventHeadGenderChangeOutsideCorrection(
+      headPeople[0].Gender,
+      normalizedPerson.gender
+    );
 
     const gotraId = await validateFamilyAndPersonReferences(
       connection,

@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useForm } from "react-hook-form";
@@ -31,6 +30,7 @@ import {
 } from "@/lib/schemas";
 
 import { api, type ApiResponse } from "@/lib/api-client";
+import { fetchAllFamilies } from "@/lib/family-api";
 
 import type {
   CulturalAttributes,
@@ -124,10 +124,6 @@ interface BackendFamilyDetails extends BackendFamily {
   headPerson: BackendHeadPerson | null;
 }
 
-interface FamilyListResponse {
-  totalFamilies: number;
-  families: BackendFamily[];
-}
 
 interface FamilyDetailsResponse {
   family: BackendFamilyDetails;
@@ -310,7 +306,7 @@ export function EditFamilyPage() {
     try {
       const [familyResponse, ...masterResponses] =
         await Promise.all([
-          api.get<ApiResponse<FamilyListResponse>>("/families"),
+          fetchAllFamilies<BackendFamily>(),
 
           ...MASTER_KEYS.map((key) =>
             api.get<ApiResponse<BackendMaster[]>>(
@@ -319,16 +315,6 @@ export function EditFamilyPage() {
           ),
         ]);
 
-      if (
-        !familyResponse.success ||
-        !familyResponse.data ||
-        !Array.isArray(familyResponse.data.families)
-      ) {
-        throw new Error(
-          familyResponse.message ||
-            "Unable to retrieve families."
-        );
-      }
 
       const options = {} as MasterOptions;
 
@@ -350,7 +336,7 @@ export function EditFamilyPage() {
         }));
       });
 
-      setFamilies(familyResponse.data.families);
+      setFamilies(familyResponse);
       setMasterOptions(options);
     } catch (error) {
       setPageError(

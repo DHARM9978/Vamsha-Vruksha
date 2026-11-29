@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
@@ -29,6 +28,7 @@ import {
 } from "@/components/tree/family-tree-graph";
 
 import { api, type ApiResponse } from "@/lib/api-client";
+import { fetchAllFamilies } from "@/lib/family-api";
 
 interface BackendFamily {
   familyId: number;
@@ -39,10 +39,6 @@ interface BackendFamily {
   headPersonName?: string | null;
 }
 
-interface FamilyListResponse {
-  totalFamilies: number;
-  families: BackendFamily[];
-}
 
 interface TreeNode {
   data: FamilyTreeNodeData;
@@ -318,18 +314,7 @@ export function TreePage() {
     setFamiliesError("");
 
     try {
-      const response = await api.get<
-        ApiResponse<FamilyListResponse>
-      >("/families");
-
-      const items = response.data?.families;
-
-      if (!response.success || !Array.isArray(items)) {
-        throw new Error(
-          response.message ||
-            "The family list was not returned by the server.",
-        );
-      }
+      const items = await fetchAllFamilies<BackendFamily>();
 
       setFamilies(items);
 

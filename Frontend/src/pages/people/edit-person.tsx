@@ -24,6 +24,8 @@ import { PageFade } from "@/components/ui/motion";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import { api, type ApiResponse } from "@/lib/api-client";
+import { fetchAllFamilies } from "@/lib/family-api";
+import { fetchAllFamilyPeople } from "@/lib/person-api";
 import { personSchema } from "@/lib/schemas";
 import type {
   CulturalAttributes,
@@ -105,15 +107,6 @@ interface BackendMaster {
   name: string;
 }
 
-interface FamilyListResponse {
-  totalFamilies: number;
-  families: BackendFamily[];
-}
-
-interface PeopleListResponse {
-  totalMembers: number;
-  people: BackendPerson[];
-}
 
 interface PersonResponse {
   person: BackendPerson;
@@ -190,6 +183,10 @@ function normalizeGender(gender: string | null): "male" | "female" {
   return gender?.toLowerCase() === "female" ? "female" : "male";
 }
 
+function previousGenderLabel(value: string | null): string {
+  return normalizeGender(value) === "female" ? "Female" : "Male";
+}
+
 function normalizeDate(value: string | null): string {
   if (!value) return "";
 
@@ -212,6 +209,8 @@ export function EditPersonPage() {
   const [cultural, setCultural] =
     useState<CulturalAttributes | null>(null);
 
+  const [genderCorrectionReason, setGenderCorrectionReason] = useState("");
+
   const [masterOptions, setMasterOptions] =
     useState<MasterOptions | null>(null);
 
@@ -231,6 +230,7 @@ export function EditPersonPage() {
     register,
     handleSubmit,
     reset,
+    watch,
     formState: { errors, isSubmitting, isDirty },
   } = useForm<PersonFormInput>({
     resolver: zodResolver(editPersonSchema) as never,
@@ -250,6 +250,15 @@ export function EditPersonPage() {
       currentAddress: "",
     },
   });
+
+  const watchedGender = watch("gender");
+  const requestedGender = watchedGender === "female" ? "Female" : "Male";
+  const currentGender = selectedPerson
+    ? normalizeGender(selectedPerson.gender) === "female" ? "Female" : "Male"
+    : null;
+  const requiresGenderCorrection = Boolean(
+    selectedPerson && currentGender !== requestedGender
+  );
 
   // Keep the shared PersonalFields component and its existing UI, while
   // enforcing digits-only input and a 10-digit maximum for Phone and Mobile.
@@ -308,10 +317,10 @@ export function EditPersonPage() {
         setFamiliesLoading(true);
 
         const response =
-          await api.get<ApiResponse<FamilyListResponse>>("/families");
+          await fetchAllFamilies<BackendFamily>();
 
         if (!cancelled) {
-          setFamilies(response.data?.families ?? []);
+          setFamilies(response);
         }
       } catch (error) {
         if (!cancelled) {
@@ -404,13 +413,12 @@ export function EditPersonPage() {
         setMembers(null);
         setMembersLoading(true);
 
-        const response =
-          await api.get<ApiResponse<PeopleListResponse>>(
-            `/families/${family!.familyId}/persons`,
-          );
+        const people = await fetchAllFamilyPeople<BackendPerson>(
+          family!.familyId,
+        );
 
         if (!cancelled) {
-          setMembers(response.data?.people ?? []);
+          setMembers(people);
         }
       } catch (error) {
         if (!cancelled) {
@@ -457,6 +465,7 @@ export function EditPersonPage() {
       }
 
       setSelectedPerson(details);
+      setGenderCorrectionReason("");
 
       const culturalValues: CulturalAttributes = {
         gotra: details.gotraId ? String(details.gotraId) : "",
@@ -503,17 +512,29 @@ export function EditPersonPage() {
   async function onSubmit(values: PersonFormInput) {
     if (!selectedPerson || !cultural) return;
 
+    let genderCorrectionApplied = false;
+    const nextGender = values.gender === "female" ? "Female" : "Male";
+    const previousGender =
+      normalizeGender(selectedPerson.gender) === "female" ? "Female" : "Male";
+    const genderHasChanged = previousGender !== nextGender;
+
+    if (genderHasChanged && genderCorrectionReason.trim().length < 5) {
+      toast.error(
+        "Enter a correction reason of at least 5 characters before changing gender.",
+      );
+      return;
+    }
+
     try {
       const masterIds: Record<string, number | null> = {};
 
       for (const config of MASTER_CONFIG) {
         const selectedId = cultural[config.personField];
-
-        masterIds[config.apiField] = selectedId
-          ? Number(selectedId)
-          : null;
+        masterIds[config.apiField] = selectedId ? Number(selectedId) : null;
       }
 
+      // Save non-gender profile fields first, retaining the previous gender.
+      // The dedicated Admin endpoint is the only path that changes gender.
       await api.put<ApiResponse<PersonResponse>>(
         `/persons/${selectedPerson.personId}`,
         {
@@ -521,8 +542,7 @@ export function EditPersonPage() {
           lastName: values.lastName ?? "",
           fatherName: values.fatherName ?? "",
           motherName: values.motherName ?? "",
-          gender:
-            values.gender === "female" ? "Female" : "Male",
+          gender: previousGender,
           dob: values.dob || "",
           phoneNumber: values.phone ?? "",
           mobileNumber: values.mobile ?? "",
@@ -533,12 +553,29 @@ export function EditPersonPage() {
         },
       );
 
-      toast.success("Person updated", {
-        description: `${values.firstName} ${values.lastName ?? ""} saved successfully.`,
-      });
+      if (genderHasChanged) {
+        await api.patch<ApiResponse>(
+          `/persons/${selectedPerson.personId}/gender-correction`,
+          {
+            gender: nextGender,
+            reason: genderCorrectionReason.trim(),
+          },
+        );
+        genderCorrectionApplied = true;
+      }
+
+      toast.success(
+        genderCorrectionApplied ? "Person and gender correction saved" : "Person updated",
+        {
+          description: genderCorrectionApplied
+            ? `${values.firstName} ${values.lastName ?? ""} saved. Relationship labels were recalculated and the correction was audited.`
+            : `${values.firstName} ${values.lastName ?? ""} saved successfully.`,
+        },
+      );
 
       setSelectedPerson(null);
       setCultural(null);
+      setGenderCorrectionReason("");
 
       reset({
         firstName: "",
@@ -555,18 +592,19 @@ export function EditPersonPage() {
       });
 
       if (family) {
-        const response =
-          await api.get<ApiResponse<PeopleListResponse>>(
-            `/families/${family.familyId}/persons`,
-          );
-
-        setMembers(response.data?.people ?? []);
+        const people = await fetchAllFamilyPeople<BackendPerson>(family.familyId);
+        setMembers(people);
       }
     } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Could not update the person.";
+
       toast.error(
-        error instanceof Error
-          ? error.message
-          : "Could not update the person.",
+        genderCorrectionApplied
+          ? `Gender correction succeeded, but a later operation failed: ${message}`
+          : genderHasChanged
+            ? `Profile details may have been saved, but gender was not changed: ${message}`
+            : message,
       );
     }
   }
@@ -574,6 +612,7 @@ export function EditPersonPage() {
   function cancelEdit() {
     setSelectedPerson(null);
     setCultural(null);
+    setGenderCorrectionReason("");
 
     reset({
       firstName: "",
@@ -801,6 +840,41 @@ export function EditPersonPage() {
                 />
               </CardContent>
             </Card>
+
+            {requiresGenderCorrection && (
+              <Card className="border-amber-500/50 shadow-soft">
+                <CardHeader>
+                  <CardTitle className="text-base">
+                    Admin gender correction
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <p className="text-sm text-muted-foreground">
+                    You changed this person's gender from {previousGenderLabel(selectedPerson.gender)} to {requestedGender}.
+                    Saving will recalculate all affected Father/Mother, Son/Daughter and
+                    Brother/Sister labels in both directions. If an existing spouse
+                    relationship becomes incompatible, the correction will be rejected
+                    without changing the gender or relationships.
+                  </p>
+                  <div className="space-y-2">
+                    <label htmlFor="gender-correction-reason" className="text-sm font-medium">
+                      Reason for correction
+                    </label>
+                    <Input
+                      id="gender-correction-reason"
+                      value={genderCorrectionReason}
+                      onChange={(event) => setGenderCorrectionReason(event.target.value)}
+                      placeholder="Explain why the gender is being corrected"
+                      maxLength={500}
+                      disabled={isSubmitting}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Enter between 5 and 500 characters. This change is Admin-only and will be recorded in relationship history.
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
 
             <Card className="shadow-soft">
               <CardHeader>

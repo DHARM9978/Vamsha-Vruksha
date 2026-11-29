@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearch } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -27,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import { api, type ApiResponse } from "@/lib/api-client";
+import { fetchAllFamilies } from "@/lib/family-api";
 
 // ============================================================
 // TYPES
@@ -79,6 +79,8 @@ interface SpouseFamilySummary {
   nativePlace: string | null;
   gotraId: number | null;
   gotraName: string | null;
+  members?: BackendPerson[];
+  totalMembers?: number;
 }
 
 interface LegacySpouseFamily {
@@ -130,6 +132,8 @@ interface FamilyDetailsResponse {
 
   spouseFamilies?: Array<SpouseFamilySummary | LegacySpouseFamily>;
 
+  extendedFamilyOnly?: boolean;
+
   children: FamilyChild[];
   siblingBranches?: SiblingBranch[];
   members: BackendPerson[];
@@ -143,10 +147,6 @@ interface FamilyDetailsResponse {
   };
 }
 
-interface FamiliesResponse {
-  totalFamilies: number;
-  families: BackendFamily[];
-}
 
 interface PersonSearchResult {
   personId: number;
@@ -280,6 +280,8 @@ function normalizeSpouseFamily(
       nativePlace: value.nativePlace,
       gotraId: value.gotraId,
       gotraName: value.gotraName,
+      members: value.members ?? [],
+      totalMembers: value.totalMembers ?? value.members?.length ?? 0,
     };
   }
 
@@ -293,6 +295,8 @@ function normalizeSpouseFamily(
         ? null
         : Number(value.Gotra_Id),
     gotraName: value.Gotra_Name,
+    members: [],
+    totalMembers: 0,
   };
 }
 
@@ -624,12 +628,10 @@ export function FamilyDetailsPage() {
     async function loadFamilies() {
       try {
         const response =
-          await api.get<ApiResponse<FamiliesResponse>>(
-            "/families",
-          );
+          await fetchAllFamilies<BackendFamily>();
 
         if (!cancelled) {
-          setFamilies(response.data?.families ?? []);
+          setFamilies(response);
         }
       } catch (error) {
         if (!cancelled) {
@@ -851,6 +853,42 @@ export function FamilyDetailsPage() {
     () => (details ? flattenAllFamilyDetails(details) : []),
     [details],
   );
+
+  const spouseFamilyGroups = useMemo(() => {
+    if (!details) return [];
+
+    // When a spouse-family card is opened directly, the backend intentionally
+    // returns that family's permitted member list without creating a new
+    // bloodline tree. Display that list in the same dedicated section.
+    if (details.extendedFamilyOnly) {
+      return [{
+        familyId: details.family.familyId,
+        familyName: details.family.familyName,
+        referenceId: details.family.referenceId,
+        nativePlace: details.family.nativePlace,
+        gotraId: details.family.gotraId,
+        gotraName: details.family.gotraName,
+        members: details.members ?? [],
+        totalMembers: details.meta.totalMembers,
+      }];
+    }
+
+    const source = details.spouseFamilies?.length
+      ? details.spouseFamilies
+      : details.spouseFamily
+        ? [details.spouseFamily]
+        : [];
+
+    const uniqueFamilies = new Map<number, SpouseFamilySummary>();
+
+    for (const item of source) {
+      const normalized = normalizeSpouseFamily(item);
+      if (!normalized || !positiveId(normalized.familyId)) continue;
+      uniqueFamilies.set(normalized.familyId, normalized);
+    }
+
+    return [...uniqueFamilies.values()];
+  }, [details]);
 
   // ----------------------------------------------------------
   // Actions
@@ -1575,6 +1613,7 @@ export function FamilyDetailsPage() {
           {/* FAMILY DETAILS: TABLE | TREE | ALL FAMILY DETAILS */}
           {/* ================================================= */}
 
+          {!details.extendedFamilyOnly && (
           <FadeIn delay={0.08}>
             <Card className="shadow-soft">
               <CardHeader className="gap-3">
@@ -1639,6 +1678,16 @@ export function FamilyDetailsPage() {
               </CardContent>
             </Card>
           </FadeIn>
+          )}
+
+          {spouseFamilyGroups.length > 0 && (
+            <FadeIn delay={0.12}>
+              <SpouseFamilyMembersSection
+                families={spouseFamilyGroups}
+                extendedFamilyOnly={details.extendedFamilyOnly === true}
+              />
+            </FadeIn>
+          )}
 
           {details.meta.truncated && (
             <div className="rounded-lg border border-gold/40 bg-secondary/60 px-4 py-3 text-sm text-muted-foreground">
@@ -1657,6 +1706,131 @@ export function FamilyDetailsPage() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+// ============================================================
+// SPOUSE FAMILY MEMBERS
+// ============================================================
+
+function SpouseFamilyMembersSection({
+  families,
+  extendedFamilyOnly = false,
+}: {
+  families: SpouseFamilySummary[];
+  extendedFamilyOnly?: boolean;
+}) {
+  if (families.length === 0) return null;
+
+  return (
+    <Card className="shadow-soft">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Users className="size-4 text-primary" aria-hidden="true" />
+          {extendedFamilyOnly ? "Family Members" : "Spouse Family Details"}
+        </CardTitle>
+        <p className="text-xs text-muted-foreground">
+          {extendedFamilyOnly
+            ? "Members of this connected spouse family. A separate bloodline hierarchy is not available in this view."
+            : "Members of the directly connected spouse families. Contact details and residential addresses are not displayed."}
+        </p>
+      </CardHeader>
+
+      <CardContent className="space-y-5">
+        {families.map((family) => {
+          const members = family.members ?? [];
+
+          return (
+            <section
+              key={family.familyId}
+              className="overflow-hidden rounded-xl border border-border"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2 bg-muted/40 px-4 py-3">
+                <div>
+                  <h3 className="text-sm font-bold text-foreground">
+                    {family.familyName}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {family.nativePlace || "Native place not specified"}
+                    {family.gotraName ? ` · Gotra: ${family.gotraName}` : ""}
+                    {family.referenceId !== null
+                      ? ` · Ref ${family.referenceId}`
+                      : ""}
+                  </p>
+                </div>
+
+                <span className="rounded-full bg-background px-2.5 py-1 text-xs font-semibold text-muted-foreground">
+                  {family.totalMembers ?? members.length} members
+                </span>
+              </div>
+
+              {members.length === 0 ? (
+                <p className="px-4 py-5 text-sm text-muted-foreground">
+                  No spouse-family member details were returned by the server.
+                </p>
+              ) : (
+                <div className="vv-scroll overflow-x-auto">
+                  <table className="w-full min-w-[760px] border-separate border-spacing-0 text-sm">
+                    <thead>
+                      <tr>
+                        {[
+                          "Name",
+                          "Gender",
+                          "Date of birth",
+                          "Father",
+                          "Mother",
+                          "Native place",
+                          "Gotra",
+                        ].map((heading, index) => (
+                          <th
+                            key={heading}
+                            className={`whitespace-nowrap border-b border-border bg-muted/30 px-4 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-muted-foreground ${
+                              index === 0 ? "text-foreground" : ""
+                            }`}
+                          >
+                            {heading}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {members.map((person, index) => (
+                        <tr
+                          key={person.personId}
+                          className={index % 2 === 0 ? "bg-card" : "bg-muted/10"}
+                        >
+                          <td className="border-b border-border px-4 py-3 font-semibold text-foreground">
+                            {displayName(person)}
+                          </td>
+                          <td className="border-b border-border px-4 py-3">
+                            {personGender(person)}
+                          </td>
+                          <td className="border-b border-border px-4 py-3">
+                            {formatDate(person.dob)}
+                          </td>
+                          <td className="border-b border-border px-4 py-3">
+                            {person.fatherName || "—"}
+                          </td>
+                          <td className="border-b border-border px-4 py-3">
+                            {person.motherName || "—"}
+                          </td>
+                          <td className="border-b border-border px-4 py-3">
+                            {person.originalNative || "—"}
+                          </td>
+                          <td className="border-b border-border px-4 py-3">
+                            {person.culturalDetails?.gotra || "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </CardContent>
+    </Card>
   );
 }
 

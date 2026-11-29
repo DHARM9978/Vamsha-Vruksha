@@ -1,4 +1,3 @@
-
 const familyService = require("../services/family.service");
 const asyncHandler = require("../utils/asyncHandler");
 
@@ -57,8 +56,10 @@ const createFamily = asyncHandler(async (req, res) => {
 const getAllFamilies = asyncHandler(async (req, res) => {
   const accessContext = requireFamilyAccessContext(req);
 
-  const families = await familyService.getAllFamilies({
+  const result = await familyService.getAllFamilies({
     accessContext,
+    page: req.query.page === undefined ? 1 : req.query.page,
+    limit: req.query.limit === undefined ? 50 : req.query.limit,
   });
 
   setPrivateResponseHeaders(res);
@@ -67,8 +68,9 @@ const getAllFamilies = asyncHandler(async (req, res) => {
     success: true,
     message: "Families retrieved successfully",
     data: {
-      totalFamilies: families.length,
-      families,
+      totalFamilies: result.totalFamilies,
+      families: result.families,
+      pagination: result.pagination,
     },
   });
 });

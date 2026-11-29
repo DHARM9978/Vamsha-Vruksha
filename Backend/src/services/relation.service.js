@@ -73,6 +73,73 @@ const rollbackSafely = async (connection) => {
   }
 };
 
+const validateCorrectionReason = (reason) => {
+  if (typeof reason !== "string") {
+    throw createError("A correction reason is required");
+  }
+
+  const normalized = reason.trim();
+  if (normalized.length < 5 || normalized.length > 500) {
+    throw createError("Correction reason must be between 5 and 500 characters");
+  }
+
+  return normalized;
+};
+
+const validateAuditActor = (actor = {}) => {
+  const actorUserId = parsePositiveId(actor.userId, "actorUserId");
+  if (actor.role !== "Admin") {
+    throw createError("Only an Admin can change a relationship", 403);
+  }
+
+  return {
+    actorUserId,
+    actorRole: actor.role,
+  };
+};
+
+const writeRelationshipAudit = async (connection, event) => {
+  await connection.execute(
+    `INSERT INTO family_relation_audit
+     (
+       action,
+       reference_relation_id,
+       old_person_id,
+       old_related_person_id,
+       new_person_id,
+       new_related_person_id,
+       old_snapshot,
+       new_snapshot,
+       reason,
+       actor_user_id,
+       actor_role,
+       created_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+    [
+      event.action,
+      event.referenceRelationId ?? null,
+      event.oldPersonId ?? null,
+      event.oldRelatedPersonId ?? null,
+      event.newPersonId ?? null,
+      event.newRelatedPersonId ?? null,
+      event.oldSnapshot == null ? null : JSON.stringify(event.oldSnapshot),
+      event.newSnapshot == null ? null : JSON.stringify(event.newSnapshot),
+      event.reason,
+      event.actorUserId,
+      event.actorRole,
+    ]
+  );
+};
+
+const mapAuditSnapshot = (rows) =>
+  rows.map((row) => ({
+    relationId: Number(row.Relation_Id),
+    personId: Number(row.Person_Id),
+    relatedPersonId: Number(row.Related_Person_Id),
+    relationType: row.Relation_Type,
+  }));
+
 // ======================================================
 // REVERSE RELATIONSHIP LOGIC
 // ======================================================
@@ -346,60 +413,107 @@ const getExistingParentsForChild = async (connection, childId) => {
   return rows;
 };
 
+const PARENT_GRAPH_QUERY_BATCH_SIZE = 500;
+
 const wouldCreateParentCycle = async (
   connection,
   parentId,
   childId,
   excludedPairKey = null
 ) => {
-  const [rows] = await connection.execute(
-    `SELECT Person_Id, Related_Person_Id, Relation_Type
-     FROM family_relation
-     WHERE Relation_Type IN ('Father', 'Mother', 'Son', 'Daughter')`
-  );
+  const targetParentId = Number(parentId);
+  const startingChildId = Number(childId);
 
-  const adjacency = new Map();
+  // Traverse only descendants reachable from the proposed child.
+  // This avoids loading the entire application's parent-child graph.
+  const visited = new Set([startingChildId]);
+  let frontier = [startingChildId];
 
-  const addEdge = (fromId, toId) => {
-    const from = Number(fromId);
-    const to = Number(toId);
-    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from <= 0 || to <= 0 || from === to) {
-      return;
+  while (frontier.length > 0) {
+    const nextFrontier = [];
+
+    // Keep each IN list bounded to avoid oversized SQL statements and
+    // excessive placeholder counts on large family graphs.
+    for (
+      let offset = 0;
+      offset < frontier.length;
+      offset += PARENT_GRAPH_QUERY_BATCH_SIZE
+    ) {
+      const batch = frontier.slice(
+        offset,
+        offset + PARENT_GRAPH_QUERY_BATCH_SIZE
+      );
+      const placeholders = batch.map(() => "?").join(", ");
+      const batchSet = new Set(batch);
+
+      const [rows] = await connection.execute(
+        `SELECT
+           CASE
+             WHEN Relation_Type IN ('Father', 'Mother')
+               THEN Person_Id
+             ELSE Related_Person_Id
+           END AS parentId,
+           CASE
+             WHEN Relation_Type IN ('Father', 'Mother')
+               THEN Related_Person_Id
+             ELSE Person_Id
+           END AS childId
+         FROM family_relation
+         WHERE
+           (
+             Relation_Type IN ('Father', 'Mother')
+             AND Person_Id IN (${placeholders})
+           )
+           OR
+           (
+             Relation_Type IN ('Son', 'Daughter')
+             AND Related_Person_Id IN (${placeholders})
+           )`,
+        [...batch, ...batch]
+      );
+
+      for (const row of rows) {
+        const edgeParentId = Number(row.parentId);
+        const edgeChildId = Number(row.childId);
+
+        if (
+          !Number.isSafeInteger(edgeParentId) ||
+          edgeParentId <= 0 ||
+          !Number.isSafeInteger(edgeChildId) ||
+          edgeChildId <= 0 ||
+          edgeParentId === edgeChildId
+        ) {
+          continue;
+        }
+
+        // Exclude the old relationship pair during updates so the edge
+        // being replaced does not incorrectly participate in cycle checks.
+        if (
+          excludedPairKey &&
+          makePairKey(edgeParentId, edgeChildId) === excludedPairKey
+        ) {
+          continue;
+        }
+
+        // The query returns only outgoing parent -> child edges for this
+        // frontier. Keep this guard as defensive protection against malformed
+        // or unexpected database results.
+        if (!batchSet.has(edgeParentId)) {
+          continue;
+        }
+
+        if (edgeChildId === targetParentId) {
+          return true;
+        }
+
+        if (!visited.has(edgeChildId)) {
+          visited.add(edgeChildId);
+          nextFrontier.push(edgeChildId);
+        }
+      }
     }
-    if (!adjacency.has(from)) adjacency.set(from, new Set());
-    adjacency.get(from).add(to);
-  };
 
-  for (const row of rows) {
-    const sourceId = Number(row.Person_Id);
-    const targetId = Number(row.Related_Person_Id);
-
-    if (excludedPairKey && makePairKey(sourceId, targetId) === excludedPairKey) {
-      continue;
-    }
-
-    // Father/Mother rows are stored parent -> child. Son/Daughter rows
-    // are stored child -> parent, so normalize both representations.
-    if (row.Relation_Type === "Father" || row.Relation_Type === "Mother") {
-      addEdge(sourceId, targetId);
-    } else {
-      addEdge(targetId, sourceId);
-    }
-  }
-
-  // Adding parent -> child creates a cycle only when child already reaches parent.
-  const pending = [Number(childId)];
-  const visited = new Set();
-
-  while (pending.length > 0) {
-    const current = pending.shift();
-    if (current === Number(parentId)) return true;
-    if (visited.has(current)) continue;
-    visited.add(current);
-
-    for (const neighbor of adjacency.get(current) || []) {
-      if (!visited.has(neighbor)) pending.push(neighbor);
-    }
+    frontier = nextFrontier;
   }
 
   return false;
@@ -848,7 +962,8 @@ const getPersonRelations = async (
 
 const updateRelation = async (
   relationId,
-  input
+  input,
+  actor = {}
 ) => {
   const id = parsePositiveId(relationId, "relationId");
 
@@ -865,6 +980,8 @@ const updateRelation = async (
     "relatedPersonId"
   );
   const relationType = validateRelationType(input.relationType);
+  const reason = validateCorrectionReason(input.reason);
+  const auditActor = validateAuditActor(actor);
 
   if (personId === relatedPersonId) {
     throw createError("A person cannot be related to themselves");
@@ -915,7 +1032,8 @@ const updateRelation = async (
       `SELECT
          Relation_Id,
          Person_Id,
-         Related_Person_Id
+         Related_Person_Id,
+         Relation_Type
        FROM family_relation
        WHERE
          (Person_Id = ? AND Related_Person_Id = ?)
@@ -1117,9 +1235,41 @@ const updateRelation = async (
       }
     }
 
+    const [newPairRows] = await connection.execute(
+      `SELECT
+         Relation_Id,
+         Person_Id,
+         Related_Person_Id,
+         Relation_Type
+       FROM family_relation
+       WHERE
+         (Person_Id = ? AND Related_Person_Id = ?)
+         OR
+         (Person_Id = ? AND Related_Person_Id = ?)
+       ORDER BY Relation_Id ASC
+       FOR UPDATE`,
+      [personId, relatedPersonId, relatedPersonId, personId]
+    );
+
+    await writeRelationshipAudit(connection, {
+      action: "UPDATE",
+      referenceRelationId: id,
+      oldPersonId: personId,
+      oldRelatedPersonId: oldOtherPersonId,
+      newPersonId: personId,
+      newRelatedPersonId: relatedPersonId,
+      oldSnapshot: mapAuditSnapshot(oldPairRows),
+      newSnapshot: mapAuditSnapshot(newPairRows),
+      reason,
+      ...auditActor,
+    });
+
     await connection.commit();
 
-    logger.info("Relationship updated successfully");
+    logger.info("Relationship updated successfully", {
+      relationId: id,
+      actorUserId: auditActor.actorUserId,
+    });
 
     return {
       relationId: id,
@@ -1153,11 +1303,10 @@ const updateRelation = async (
 // 4. DELETE RELATIONSHIP
 // ======================================================
 
-const deleteRelation = async (relationId) => {
-  const id = parsePositiveId(
-    relationId,
-    "relationId"
-  );
+const deleteRelation = async (relationId, input = {}, actor = {}) => {
+  const id = parsePositiveId(relationId, "relationId");
+  const reason = validateCorrectionReason(input.reason);
+  const auditActor = validateAuditActor(actor);
 
   const connection = await pool.getConnection();
 
@@ -1185,12 +1334,23 @@ const deleteRelation = async (relationId) => {
 
     const relation = rows[0];
 
-    const personId = Number(
-      relation.Person_Id
-    );
+    const personId = Number(relation.Person_Id);
+    const relatedPersonId = Number(relation.Related_Person_Id);
 
-    const relatedPersonId = Number(
-      relation.Related_Person_Id
+    const [pairRows] = await connection.execute(
+      `SELECT
+         Relation_Id,
+         Person_Id,
+         Related_Person_Id,
+         Relation_Type
+       FROM family_relation
+       WHERE
+         (Person_Id = ? AND Related_Person_Id = ?)
+         OR
+         (Person_Id = ? AND Related_Person_Id = ?)
+       ORDER BY Relation_Id ASC
+       FOR UPDATE`,
+      [personId, relatedPersonId, relatedPersonId, personId]
     );
 
     // Delete both directions of the relationship.
@@ -1207,6 +1367,19 @@ const deleteRelation = async (relationId) => {
         personId,
       ]
     );
+
+    await writeRelationshipAudit(connection, {
+      action: "DELETE",
+      referenceRelationId: id,
+      oldPersonId: personId,
+      oldRelatedPersonId: relatedPersonId,
+      newPersonId: null,
+      newRelatedPersonId: null,
+      oldSnapshot: mapAuditSnapshot(pairRows),
+      newSnapshot: null,
+      reason,
+      ...auditActor,
+    });
 
     await connection.commit();
 
@@ -1225,6 +1398,436 @@ const deleteRelation = async (relationId) => {
   }
 };
 
+
+// ======================================================
+// ADMIN GENDER CORRECTION
+// Recalculate all gender-dependent relationship labels atomically.
+// ======================================================
+
+const getGenderCorrectionCategory = (relationType) => {
+  if (["Father", "Mother"].includes(relationType)) return "PARENT";
+  if (["Son", "Daughter"].includes(relationType)) return "CHILD";
+  if (["Brother", "Sister"].includes(relationType)) return "SIBLING";
+  if (["Husband-Wife", "Wife-Husband"].includes(relationType)) return "SPOUSE";
+  throw createError(`Unsupported existing relationship type: ${relationType}`, 409);
+};
+
+const areReverseGenderCorrectionCategories = (first, second) => {
+  return (
+    (first === "PARENT" && second === "CHILD") ||
+    (first === "CHILD" && second === "PARENT") ||
+    (first === "SIBLING" && second === "SIBLING") ||
+    (first === "SPOUSE" && second === "SPOUSE")
+  );
+};
+
+const getCorrectedRelationType = (category, sourceGender, targetGender) => {
+  const source = normalizeGender(sourceGender);
+  const target = normalizeGender(targetGender);
+
+  if (!source || !target) {
+    throw createError(
+      "Both people must have a supported Male/Female gender before relationships can be corrected.",
+      409
+    );
+  }
+
+  switch (category) {
+    case "PARENT":
+      return source === "male" ? "Father" : "Mother";
+    case "CHILD":
+      return source === "male" ? "Son" : "Daughter";
+    case "SIBLING":
+      return source === "male" ? "Brother" : "Sister";
+    case "SPOUSE":
+      if (source === "male" && target === "female") return "Husband-Wife";
+      if (source === "female" && target === "male") return "Wife-Husband";
+      throw createError(
+        "This gender correction would make an existing spouse relationship incompatible with the current Husband-Wife/Wife-Husband relationship model. Resolve that spouse relationship with Admin before correcting gender.",
+        409
+      );
+    default:
+      throw createError("Unsupported relationship category", 409);
+  }
+};
+
+const correctPersonGender = async (personId, input = {}, actor = {}) => {
+  const id = parsePositiveId(personId, "personId");
+  const auditActor = validateAuditActor(actor);
+  const reason = validateCorrectionReason(input.reason);
+
+  const requestedGender =
+    typeof input.gender === "string" ? input.gender.trim() : "";
+
+  if (!["Male", "Female"].includes(requestedGender)) {
+    throw createError("gender must be either Male or Female");
+  }
+
+  const connection = await pool.getConnection();
+  let parentGraphLockAcquired = false;
+
+  try {
+    // Serialize gender corrections against parent/child graph mutations.
+    await acquireParentGraphLock(connection);
+    parentGraphLockAcquired = true;
+    await connection.beginTransaction();
+
+    const [personRows] = await connection.execute(
+      `SELECT Person_Id, Family_Id, Gender, First_Name, Last_Name
+       FROM person
+       WHERE Person_Id = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [id]
+    );
+
+    if (personRows.length === 0) {
+      throw createError("Person not found", 404);
+    }
+
+    const targetPerson = personRows[0];
+    const oldGender = normalizeGender(targetPerson.Gender);
+    const newGender = normalizeGender(requestedGender);
+
+    if (!oldGender) {
+      throw createError(
+        "The existing gender is missing or unsupported. Correct the record manually before applying a gender correction.",
+        409
+      );
+    }
+
+    if (oldGender === newGender) {
+      throw createError("The person already has the requested gender", 409);
+    }
+
+    const [oldRows] = await connection.execute(
+      `SELECT
+         Relation_Id,
+         Person_Id,
+         Related_Person_Id,
+         Relation_Type
+       FROM family_relation
+       WHERE Person_Id = ?
+          OR Related_Person_Id = ?
+       ORDER BY Relation_Id ASC
+       FOR UPDATE`,
+      [id, id]
+    );
+
+    const otherPersonIds = [
+      ...new Set(
+        oldRows.map((row) =>
+          Number(row.Person_Id) === id
+            ? Number(row.Related_Person_Id)
+            : Number(row.Person_Id)
+        )
+      ),
+    ];
+
+    const allPersonIds = [...new Set([id, ...otherPersonIds])];
+    const placeholders = allPersonIds.map(() => "?").join(", ");
+
+    const [relatedPeople] = await connection.execute(
+      `SELECT Person_Id, Gender
+       FROM person
+       WHERE Person_Id IN (${placeholders})
+       ORDER BY Person_Id ASC
+       FOR UPDATE`,
+      allPersonIds
+    );
+
+    const genderByPersonId = new Map(
+      relatedPeople.map((row) => [
+        Number(row.Person_Id),
+        normalizeGender(row.Gender),
+      ])
+    );
+    genderByPersonId.set(id, newGender);
+
+    // Group all existing rows by the other endpoint. The normal application
+    // invariant is exactly one row in each direction for every relationship.
+    const rowsByOtherPerson = new Map();
+    for (const row of oldRows) {
+      const sourceId = Number(row.Person_Id);
+      const relatedId = Number(row.Related_Person_Id);
+      const otherId = sourceId === id ? relatedId : sourceId;
+
+      if (!rowsByOtherPerson.has(otherId)) {
+        rowsByOtherPerson.set(otherId, []);
+      }
+      rowsByOtherPerson.get(otherId).push(row);
+    }
+
+    const correctedRows = [];
+    const impactedChildIds = new Set();
+
+    for (const [otherId, pairRows] of rowsByOtherPerson.entries()) {
+      const outgoingRows = pairRows.filter(
+        (row) => Number(row.Person_Id) === id
+      );
+      const incomingRows = pairRows.filter(
+        (row) => Number(row.Person_Id) === otherId
+      );
+
+      if (outgoingRows.length !== 1 || incomingRows.length !== 1) {
+        throw createError(
+          `The relationship between Person #${id} and Person #${otherId} is incomplete or duplicated. Repair that relationship pair before correcting gender.`,
+          409
+        );
+      }
+
+      const outgoing = outgoingRows[0];
+      const incoming = incomingRows[0];
+      const outgoingCategory = getGenderCorrectionCategory(outgoing.Relation_Type);
+      const incomingCategory = getGenderCorrectionCategory(incoming.Relation_Type);
+
+      if (!areReverseGenderCorrectionCategories(outgoingCategory, incomingCategory)) {
+        throw createError(
+          `The existing relationship pair between Person #${id} and Person #${otherId} is inconsistent. Correct that relationship before changing gender.`,
+          409
+        );
+      }
+
+      const otherGender = genderByPersonId.get(otherId);
+      if (!otherGender) {
+        throw createError(
+          `The related person #${otherId} has a missing or unsupported gender.`,
+          409
+        );
+      }
+
+      const correctedOutgoingType = getCorrectedRelationType(
+        outgoingCategory,
+        newGender,
+        otherGender
+      );
+      const correctedIncomingType = getCorrectedRelationType(
+        incomingCategory,
+        otherGender,
+        newGender
+      );
+
+      correctedRows.push({
+        relationId: Number(outgoing.Relation_Id),
+        personId: id,
+        relatedPersonId: otherId,
+        relationType: correctedOutgoingType,
+      });
+      correctedRows.push({
+        relationId: Number(incoming.Relation_Id),
+        personId: otherId,
+        relatedPersonId: id,
+        relationType: correctedIncomingType,
+      });
+
+      if (outgoingCategory === "PARENT") {
+        impactedChildIds.add(otherId);
+      } else if (outgoingCategory === "CHILD") {
+        impactedChildIds.add(id);
+      }
+    }
+
+    // Update person and all reciprocal relationship labels in the same
+    // transaction. Any later validation/audit failure rolls everything back.
+    await connection.execute(
+      `UPDATE person
+       SET Gender = ?
+       WHERE Person_Id = ?`,
+      [requestedGender, id]
+    );
+
+    for (const row of correctedRows) {
+      await connection.execute(
+        `UPDATE family_relation
+         SET Relation_Type = ?
+         WHERE Relation_Id = ?`,
+        [row.relationType, row.relationId]
+      );
+    }
+
+    // Preserve the data model's one-Father/one-Mother rule after recalculation.
+    if (impactedChildIds.size > 0) {
+      const childIds = [...impactedChildIds];
+      const childPlaceholders = childIds.map(() => "?").join(", ");
+
+      const [parentRows] = await connection.execute(
+        `SELECT DISTINCT
+           CASE
+             WHEN fr.Relation_Type IN ('Father', 'Mother') THEN fr.Person_Id
+             ELSE fr.Related_Person_Id
+           END AS parentId,
+           CASE
+             WHEN fr.Relation_Type IN ('Father', 'Mother') THEN fr.Related_Person_Id
+             ELSE fr.Person_Id
+           END AS childId,
+           parent.Gender AS parentGender
+         FROM family_relation fr
+         INNER JOIN person parent
+           ON parent.Person_Id = CASE
+             WHEN fr.Relation_Type IN ('Father', 'Mother') THEN fr.Person_Id
+             ELSE fr.Related_Person_Id
+           END
+         WHERE
+           (
+             fr.Relation_Type IN ('Father', 'Mother')
+             AND fr.Related_Person_Id IN (${childPlaceholders})
+           )
+           OR
+           (
+             fr.Relation_Type IN ('Son', 'Daughter')
+             AND fr.Person_Id IN (${childPlaceholders})
+           )`,
+        [...childIds, ...childIds]
+      );
+
+      const parentCounts = new Map();
+      for (const row of parentRows) {
+        const childId = Number(row.childId);
+        const gender = normalizeGender(row.parentGender);
+        if (!parentCounts.has(childId)) {
+          parentCounts.set(childId, { male: new Set(), female: new Set() });
+        }
+        if (gender === "male") parentCounts.get(childId).male.add(Number(row.parentId));
+        if (gender === "female") parentCounts.get(childId).female.add(Number(row.parentId));
+      }
+
+      for (const [childId, counts] of parentCounts.entries()) {
+        if (counts.male.size > 1 || counts.female.size > 1) {
+          throw createError(
+            `This correction would create more than one Father or Mother for Person #${childId}. Resolve the parent records before correcting gender.`,
+            409
+          );
+        }
+      }
+    }
+
+    const [newRows] = await connection.execute(
+      `SELECT
+         Relation_Id,
+         Person_Id,
+         Related_Person_Id,
+         Relation_Type
+       FROM family_relation
+       WHERE Person_Id = ?
+          OR Related_Person_Id = ?
+       ORDER BY Relation_Id ASC`,
+      [id, id]
+    );
+
+    await writeRelationshipAudit(connection, {
+      action: "GENDER_CORRECTION",
+      referenceRelationId: null,
+      oldPersonId: id,
+      oldRelatedPersonId: null,
+      newPersonId: id,
+      newRelatedPersonId: null,
+      oldSnapshot: {
+        personId: id,
+        gender: oldGender === "male" ? "Male" : "Female",
+        relationships: mapAuditSnapshot(oldRows),
+      },
+      newSnapshot: {
+        personId: id,
+        gender: requestedGender,
+        relationships: mapAuditSnapshot(newRows),
+      },
+      reason,
+      ...auditActor,
+    });
+
+    await connection.commit();
+
+    logger.info("Person gender corrected with relationship labels recalculated", {
+      personId: id,
+      actorUserId: auditActor.actorUserId,
+      relationshipsAffected: correctedRows.length,
+    });
+
+    return {
+      personId: id,
+      previousGender: oldGender === "male" ? "Male" : "Female",
+      gender: requestedGender,
+      relationshipsAffected: correctedRows.length,
+      message: "Person gender and related relationship labels corrected successfully",
+    };
+  } catch (error) {
+    await rollbackSafely(connection);
+    throw error;
+  } finally {
+    let reusable = true;
+    if (parentGraphLockAcquired) {
+      reusable = await releaseParentGraphLock(connection);
+    }
+    if (reusable) {
+      connection.release();
+    } else if (typeof connection.destroy === "function") {
+      connection.destroy();
+    } else {
+      connection.release();
+    }
+  }
+};
+
+// ======================================================
+// RELATIONSHIP CORRECTION HISTORY (ADMIN ONLY)
+// ======================================================
+
+const getPersonRelationHistory = async (personId, { limit = 100 } = {}) => {
+  const id = parsePositiveId(personId, "personId");
+  const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 200);
+
+  const [rows] = await pool.execute(
+    `SELECT
+       audit.audit_id AS auditId,
+       audit.action,
+       audit.reference_relation_id AS referenceRelationId,
+       audit.old_person_id AS oldPersonId,
+       audit.old_related_person_id AS oldRelatedPersonId,
+       audit.new_person_id AS newPersonId,
+       audit.new_related_person_id AS newRelatedPersonId,
+       audit.old_snapshot AS oldSnapshot,
+       audit.new_snapshot AS newSnapshot,
+       audit.reason,
+       audit.actor_user_id AS actorUserId,
+       audit.actor_role AS actorRole,
+       account.user_name AS actorName,
+       audit.created_at AS createdAt
+     FROM family_relation_audit audit
+     LEFT JOIN user_login account
+       ON account.user_id = audit.actor_user_id
+     WHERE
+       audit.old_person_id = ?
+       OR audit.old_related_person_id = ?
+       OR audit.new_person_id = ?
+       OR audit.new_related_person_id = ?
+     ORDER BY audit.created_at DESC, audit.audit_id DESC
+     LIMIT ?`,
+    [id, id, id, id, safeLimit]
+  );
+
+  return rows.map((row) => ({
+    ...row,
+    auditId: Number(row.auditId),
+    referenceRelationId:
+      row.referenceRelationId == null ? null : Number(row.referenceRelationId),
+    oldPersonId: row.oldPersonId == null ? null : Number(row.oldPersonId),
+    oldRelatedPersonId:
+      row.oldRelatedPersonId == null ? null : Number(row.oldRelatedPersonId),
+    newPersonId: row.newPersonId == null ? null : Number(row.newPersonId),
+    newRelatedPersonId:
+      row.newRelatedPersonId == null ? null : Number(row.newRelatedPersonId),
+    actorUserId: Number(row.actorUserId),
+    oldSnapshot:
+      typeof row.oldSnapshot === "string"
+        ? JSON.parse(row.oldSnapshot)
+        : row.oldSnapshot,
+    newSnapshot:
+      typeof row.newSnapshot === "string"
+        ? JSON.parse(row.newSnapshot)
+        : row.newSnapshot,
+  }));
+};
+
 // ======================================================
 // EXPORT SERVICE FUNCTIONS
 // ======================================================
@@ -1234,4 +1837,6 @@ module.exports = {
   getPersonRelations,
   updateRelation,
   deleteRelation,
+  correctPersonGender,
+  getPersonRelationHistory,
 };

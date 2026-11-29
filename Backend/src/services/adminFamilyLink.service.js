@@ -1,4 +1,3 @@
-
 const db = require("../config/db");
 const logger = require("../utils/logger");
 
@@ -584,6 +583,12 @@ const linkUserToPerson = async ({
       ]
     );
 
+    // An explicit Admin link re-enables family access after a prior unlink.
+    await connection.execute(
+      `DELETE FROM user_person_link_revocation WHERE user_id = ?`,
+      [targetUserId]
+    );
+
     await connection.commit();
 
   } catch (error) {
@@ -685,12 +690,148 @@ const getUserPersonLink = async (adminId, userId) => {
 };
 
 // ======================================================
+// LIST USER ACCOUNTS THAT ALREADY HAVE A PERSON LINK
+// ======================================================
+
+const listLinkedUserAccounts = async (options = {}) => {
+  await ensureActiveAdmin(options.adminId);
+  const { page, pageSize, offset } = parsePagination(options);
+  const search = normalizeSearch(options.search);
+  const where = ["u.role = 'User'"];
+  const params = [];
+
+  if (search) {
+    const pattern = `%${escapeLike(search)}%`;
+    where.push(`(u.user_name LIKE ? ESCAPE '\\\\'
+      OR u.user_email LIKE ? ESCAPE '\\\\'
+      OR CONCAT_WS(' ', p.First_Name, p.Last_Name) LIKE ? ESCAPE '\\\\'
+      OR f.Family_Name LIKE ? ESCAPE '\\\\')`);
+    params.push(pattern, pattern, pattern, pattern);
+  }
+
+  const whereSql = where.join(" AND ");
+  const fromSql = `FROM user_person_link upl
+    INNER JOIN user_login u ON u.user_id = upl.user_id
+    INNER JOIN person p ON p.Person_Id = upl.person_id
+    LEFT JOIN family f ON f.Family_Id = p.Family_Id
+    WHERE ${whereSql}`;
+  const [countRows] = await db.execute(`SELECT COUNT(*) AS total ${fromSql}`, params);
+  const [rows] = await db.execute(
+    `SELECT u.user_id AS userId, u.user_name AS userName,
+      u.user_email AS email, u.is_verified AS isVerified,
+      upl.person_id AS personId, upl.link_method AS linkMethod,
+      upl.linked_by_user_id AS linkedByUserId, upl.created_at AS linkedAt,
+      p.Family_Id AS familyId, p.First_Name AS firstName,
+      p.Last_Name AS lastName, f.Family_Name AS familyName
+     ${fromSql}
+     ORDER BY upl.created_at DESC, u.user_id DESC
+     LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+
+  return {
+    accounts: rows.map((r) => ({
+      userId: Number(r.userId), userName: r.userName, email: r.email,
+      isVerified: Number(r.isVerified) === 1,
+      personId: Number(r.personId),
+      personName: [r.firstName, r.lastName].filter(Boolean).join(" ").trim(),
+      familyId: r.familyId == null ? null : Number(r.familyId),
+      familyName: r.familyName, linkMethod: r.linkMethod,
+      linkedByUserId: r.linkedByUserId == null ? null : Number(r.linkedByUserId),
+      linkedAt: r.linkedAt,
+    })),
+    pagination: {
+      page, pageSize, total: Number(countRows[0]?.total || 0),
+      totalPages: Math.ceil(Number(countRows[0]?.total || 0) / pageSize),
+    },
+  };
+};
+
+// ======================================================
+// UNLINK A USER ACCOUNT FROM ITS PERSON RECORD
+// ======================================================
+
+const unlinkUserFromPerson = async ({ adminId, userId }) => {
+  const actingAdminId = parsePositiveId(adminId, "adminId");
+  const targetUserId = parsePositiveId(userId, "userId");
+  const connection = await db.getConnection();
+  let removedLink;
+
+  try {
+    await connection.beginTransaction();
+    await assertActiveAdmin(connection, actingAdminId);
+    const [userRows] = await connection.execute(
+      `SELECT user_id, role FROM user_login WHERE user_id = ? LIMIT 1 FOR UPDATE`,
+      [targetUserId]
+    );
+    if (!userRows.length) throw createError("User account was not found", 404, "USER_NOT_FOUND");
+    if (userRows[0].role !== "User") throw createError("Only ordinary User accounts can be unlinked", 400, "INVALID_USER_ROLE");
+
+    const [linkRows] = await connection.execute(
+      `SELECT upl.user_id AS userId, upl.person_id AS personId, p.Family_Id AS familyId
+       FROM user_person_link upl
+       INNER JOIN person p ON p.Person_Id = upl.person_id
+       WHERE upl.user_id = ? LIMIT 1 FOR UPDATE`,
+      [targetUserId]
+    );
+    if (!linkRows.length) throw createError("This User account does not have a family-person link", 409, "USER_NOT_LINKED");
+
+    removedLink = {
+      userId: Number(linkRows[0].userId),
+      personId: Number(linkRows[0].personId),
+      familyId: linkRows[0].familyId == null ? null : Number(linkRows[0].familyId),
+    };
+    // Persist an explicit Admin revocation. Without this marker, the
+    // family-access service could immediately recreate a verified-email
+    // link on the User's next request.
+    await connection.execute(
+      `INSERT INTO user_person_link_revocation
+       (user_id, previous_person_id, revoked_by_user_id, revoked_at)
+       VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+       ON DUPLICATE KEY UPDATE
+         previous_person_id = VALUES(previous_person_id),
+         revoked_by_user_id = VALUES(revoked_by_user_id),
+         revoked_at = CURRENT_TIMESTAMP`,
+      [targetUserId, removedLink.personId, actingAdminId]
+    );
+
+    const [deleteResult] = await connection.execute(
+      `DELETE FROM user_person_link WHERE user_id = ? AND person_id = ?`,
+      [targetUserId, removedLink.personId]
+    );
+
+    if (deleteResult.affectedRows !== 1) {
+      throw createError(
+        "The family link changed before it could be removed. Refresh and try again.",
+        409,
+        "USER_LINK_CHANGED"
+      );
+    }
+
+    await connection.commit();
+  } catch (error) {
+    await rollbackSafely(connection);
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  logger.info("Admin unlinked User account from family person", {
+    adminId: actingAdminId, userId: removedLink.userId,
+    personId: removedLink.personId, familyId: removedLink.familyId,
+  });
+  return { ...removedLink, unlinkedByUserId: actingAdminId };
+};
+
+// ======================================================
 // EXPORT SERVICE
 // ======================================================
 
 module.exports = {
   listUnlinkedUserAccounts,
+  listLinkedUserAccounts,
   searchPeopleForLinking,
   linkUserToPerson,
+  unlinkUserFromPerson,
   getUserPersonLink,
 };
