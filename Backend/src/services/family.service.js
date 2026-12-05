@@ -395,7 +395,7 @@ const insertHeadPerson = async (
 ) => {
   const gotraId = person.gotraId ?? familyGotraId;
 
-  await connection.execute(
+  const [personResult] = await connection.execute(
     `INSERT INTO person (
       Family_Id,
       First_Name,
@@ -439,6 +439,8 @@ const insertHeadPerson = async (
       person.poojaVrukshaId
     ]
   );
+
+  return personResult.insertId;
 };
 
 // ==========================================
@@ -491,11 +493,19 @@ const createFamily = async ({
     const familyId = familyResult.insertId;
 
     // Insert the initial head person in the same transaction.
-    await insertHeadPerson(
+    const headPersonId = await insertHeadPerson(
       connection,
       familyId,
       normalizedPerson,
       gotraId
+    );
+
+    // Persist the explicit family-head assignment in the same transaction.
+    await connection.execute(
+      `UPDATE family
+       SET Head_Person_Id = ?
+       WHERE Family_Id = ?`,
+      [headPersonId, familyId]
     );
 
     await connection.commit();
@@ -582,6 +592,7 @@ const getFamilyByIdInternal = async (familyId, includePrivate) => {
   const [families] = await db.execute(
     `SELECT
        f.Family_Id AS familyId,
+       f.Head_Person_Id AS headPersonId,
        f.Reference_Id AS referenceId,
        f.Family_Name AS familyName,
        f.Native_Place AS nativePlace,
@@ -643,14 +654,16 @@ const getFamilyByIdInternal = async (familyId, includePrivate) => {
        Pooja_Vruksha_Id AS poojaVrukshaId
     `;
 
-  const [headPeople] = await db.execute(
-    `SELECT ${headPersonSelect}
-     FROM person
-     WHERE Family_Id = ?
-     ORDER BY Person_Id ASC
-     LIMIT 1`,
-    [id]
-  );
+  const [headPeople] = families[0].headPersonId
+    ? await db.execute(
+        `SELECT ${headPersonSelect}
+         FROM person
+         WHERE Person_Id = ?
+           AND Family_Id = ?
+         LIMIT 1`,
+        [families[0].headPersonId, id]
+      )
+    : [[]];
 
   const [countRows] = await db.execute(
     `SELECT COUNT(*) AS totalMembers
@@ -715,8 +728,8 @@ const getAllFamilies = async ({ accessContext, page = 1, limit = 50 } = {}) => {
          (
            SELECT CONCAT_WS(' ', hp.First_Name, hp.Last_Name)
            FROM person hp
-           WHERE hp.Family_Id = f.Family_Id
-           ORDER BY hp.Person_Id ASC
+           WHERE hp.Person_Id = f.Head_Person_Id
+             AND hp.Family_Id = f.Family_Id
            LIMIT 1
          ) AS headPersonName
        FROM family f
@@ -753,8 +766,8 @@ const getAllFamilies = async ({ accessContext, page = 1, limit = 50 } = {}) => {
            (
              SELECT CONCAT_WS(' ', hp.First_Name, hp.Last_Name)
              FROM person hp
-             WHERE hp.Family_Id = f.Family_Id
-             ORDER BY hp.Person_Id ASC
+             WHERE hp.Person_Id = f.Head_Person_Id
+               AND hp.Family_Id = f.Family_Id
              LIMIT 1
            ) AS headPersonName
          FROM family f
@@ -848,7 +861,7 @@ const updateFamily = async ({
 
     // Lock and verify the family.
     const [existingFamilies] = await connection.execute(
-      `SELECT Family_Id
+      `SELECT Family_Id, Head_Person_Id
        FROM family
        WHERE Family_Id = ?
        LIMIT 1
@@ -867,15 +880,24 @@ const updateFamily = async ({
       id
     );
 
-    // Preserve the existing family-head convention.
+    // Update the explicitly assigned family head, never infer it from Person_Id order.
+    const storedHeadPersonId = existingFamilies[0].Head_Person_Id;
+
+    if (!storedHeadPersonId) {
+      throw createError(
+        "This family does not have an assigned head person. Assign a family head before editing it.",
+        409
+      );
+    }
+
     const [headPeople] = await connection.execute(
       `SELECT Person_Id, Gender
        FROM person
-       WHERE Family_Id = ?
-       ORDER BY Person_Id ASC
+       WHERE Person_Id = ?
+         AND Family_Id = ?
        LIMIT 1
        FOR UPDATE`,
-      [id]
+      [storedHeadPersonId, id]
     );
 
     if (headPeople.length === 0) {
@@ -1027,6 +1049,14 @@ const deleteFamily = async (familyId) => {
          WHERE Family_Id = ?
        )`,
       [id, id]
+    );
+
+    // Release the composite family-head foreign key before deleting people.
+    await connection.execute(
+      `UPDATE family
+       SET Head_Person_Id = NULL
+       WHERE Family_Id = ?`,
+      [id]
     );
 
     // Delete family members.

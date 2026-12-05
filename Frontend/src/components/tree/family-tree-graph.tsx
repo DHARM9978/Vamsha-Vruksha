@@ -28,6 +28,8 @@ export interface FamilyTreeEdgeData {
   relationType: string;
   label: string;
   isMarriage: boolean;
+  parentId?: string;
+  childId?: string;
 }
 
 interface TreeNode {
@@ -215,43 +217,32 @@ function getRelationshipKind(edge: FamilyTreeEdgeData): RelationshipKind {
 function getParentChildIds(
   edge: FamilyTreeEdgeData,
 ): { parentId: string; childId: string } | null {
+  // The API already resolves the relationship direction. Prefer these IDs:
+  // they avoid guessing direction from labels such as Father, Son, etc.
+  if (edge.parentId && edge.childId) {
+    return { parentId: edge.parentId, childId: edge.childId };
+  }
+
+  // Backward-compatible fallback for older API responses.
   const relation = normalizeRelation(edge.relationType);
-
-  if (relation === "son" || relation === "daughter") {
-    return {
-      parentId: edge.source,
-      childId: edge.target,
-    };
-  }
-
   if (relation === "father" || relation === "mother") {
-    return {
-      parentId: edge.target,
-      childId: edge.source,
-    };
+    return { parentId: edge.source, childId: edge.target };
   }
-
+  if (relation === "son" || relation === "daughter") {
+    return { parentId: edge.target, childId: edge.source };
+  }
   return null;
 }
 
 function getGenerationDelta(edge: FamilyTreeEdgeData): number {
   const kind = getRelationshipKind(edge);
+  if (kind === "marriage" || kind === "sibling") return 0;
 
-  if (kind === "marriage" || kind === "sibling") {
-    return 0;
-  }
+  const relationship = getParentChildIds(edge);
+  if (!relationship) return 0;
 
-  const relation = normalizeRelation(edge.relationType);
-
-  if (relation === "son" || relation === "daughter") {
-    return 1;
-  }
-
-  if (relation === "father" || relation === "mother") {
-    return -1;
-  }
-
-  return 0;
+  // Moving from parent to child always moves one generation down.
+  return relationship.parentId === edge.source ? 1 : -1;
 }
 
 // --------------------------------------------------
@@ -783,6 +774,47 @@ function createGraphEdges(
 }
 
 // --------------------------------------------------
+// Keep the selected family head as the visual root
+// --------------------------------------------------
+
+function removeAncestorsAboveRoot(
+  nodes: TreeNode[],
+  edges: TreeEdge[],
+  rootId?: string,
+): { nodes: TreeNode[]; edges: TreeEdge[] } {
+  if (!rootId || !nodes.some((node) => node.data.id === rootId)) {
+    return { nodes, edges };
+  }
+
+  const parentsByChild = new Map<string, Set<string>>();
+  for (const edge of edges) {
+    const relationship = getParentChildIds(edge.data);
+    if (!relationship) continue;
+    const parents = parentsByChild.get(relationship.childId) ?? new Set<string>();
+    parents.add(relationship.parentId);
+    parentsByChild.set(relationship.childId, parents);
+  }
+
+  // Walk upward from the selected head and hide all ancestors, but do not
+  // remove the head's siblings or any descendants connected to those branches.
+  const ancestors = new Set<string>();
+  const queue = [...(parentsByChild.get(rootId) ?? [])];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || ancestors.has(current)) continue;
+    ancestors.add(current);
+    for (const parent of parentsByChild.get(current) ?? []) queue.push(parent);
+  }
+
+  const visibleNodes = nodes.filter((node) => !ancestors.has(node.data.id));
+  const visibleIds = new Set(visibleNodes.map((node) => node.data.id));
+  const visibleEdges = edges.filter(
+    (edge) => visibleIds.has(edge.data.source) && visibleIds.has(edge.data.target),
+  );
+  return { nodes: visibleNodes, edges: visibleEdges };
+}
+
+// --------------------------------------------------
 // Family Tree Graph Component
 // --------------------------------------------------
 
@@ -799,13 +831,18 @@ export function FamilyTreeGraph({
   const [ready, setReady] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
 
-  const nodePositions = useMemo(
-    () => calculateNodePositions(nodes, edges, rootId),
+  const visibleGraph = useMemo(
+    () => removeAncestorsAboveRoot(nodes, edges, rootId),
     [nodes, edges, rootId],
   );
 
+  const nodePositions = useMemo(
+    () => calculateNodePositions(visibleGraph.nodes, visibleGraph.edges, rootId),
+    [visibleGraph, rootId],
+  );
+
   const graphElements = useMemo(() => {
-    const graphNodes = nodes.map((node) => {
+    const graphNodes = visibleGraph.nodes.map((node) => {
       const isFemale = node.data.gender.trim().toLowerCase() === "female";
 
       const classes = [
@@ -843,10 +880,10 @@ export function FamilyTreeGraph({
       };
     });
 
-    const graphEdges = createGraphEdges(nodes, edges);
+    const graphEdges = createGraphEdges(visibleGraph.nodes, visibleGraph.edges);
 
     return [...graphNodes, ...graphEdges];
-  }, [nodes, edges, nodePositions]);
+  }, [visibleGraph, nodePositions]);
 
   // Initialize Cytoscape.
   useEffect(() => {
@@ -1108,7 +1145,7 @@ export function FamilyTreeGraph({
             fullscreen ? "h-[calc(100vh-8rem)]" : "h-[560px] sm:h-[680px]"
           }`}
           role="img"
-          aria-label="Interactive family tree arranged by generations. The selected family head is the root. Spouses are grouped with their partners, descendants are arranged beneath their parent couple, and the head's siblings appear as separate branches at the root generation."
+          aria-label="Interactive family tree arranged by generations. The selected family head is the root. Ancestors above the head are hidden. Spouses appear beside their partners, descendants are arranged beneath their parents, and the head's siblings appear as separate branches."
         />
 
         {!ready && (
@@ -1228,7 +1265,7 @@ export function FamilyTreeGraph({
 
           <span className="flex items-center gap-1.5">
             <span className="h-0.5 w-5 border-t-2 border-dashed border-[#B58D80]" />
-            Spouse (below partner)
+            Spouse (beside partner)
           </span>
 
           <span className="flex items-center gap-1.5">

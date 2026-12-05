@@ -553,6 +553,16 @@ const addPersonToFamily = async (
 
   const person = normalizePersonInput(input);
 
+  // New family members must have a valid Gotra selection. Keep this rule
+  // specific to addPersonToFamily so historical person records can still
+  // be edited when their legacy Gotra_Id is NULL.
+  if (person.gotraId === null) {
+    throw createError(
+      "Gotra is required when adding a new family member",
+      400
+    );
+  }
+
   const connection = await db.getConnection();
 
   let personId;

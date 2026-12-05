@@ -127,80 +127,51 @@ function getRelatedPeople(
   );
 
   for (const edge of edges) {
-    const {
-      source,
-      target,
-      relationType,
-      isMarriage,
-    } = edge.data;
+    const { source, target, relationType, isMarriage, parentId, childId } = edge.data;
+    const relation = relationType.trim().toLowerCase().replace(/[_\s]+/g, "-");
 
-    const relation = relationType.trim().toLowerCase();
-
-    // Spouse relationship.
     if (
       isMarriage ||
       relation === "husband-wife" ||
       relation === "wife-husband"
     ) {
-      if (source === selectedPerson.id) {
-        const spouse = peopleById.get(target);
-
-        if (spouse) {
-          addUnique(result.spouses, spouse);
-        }
-      }
-
-      if (target === selectedPerson.id) {
-        const spouse = peopleById.get(source);
-
-        if (spouse) {
-          addUnique(result.spouses, spouse);
-        }
-      }
-
+      const spouseId = source === selectedPerson.id
+        ? target
+        : target === selectedPerson.id
+          ? source
+          : null;
+      const spouse = spouseId ? peopleById.get(spouseId) : undefined;
+      if (spouse) addUnique(result.spouses, spouse);
       continue;
     }
 
-    // Selected person is the source:
-    // Father/Mother relationship points to the parent.
-    if (source === selectedPerson.id) {
-      if (relation === "father") {
-        const father = peopleById.get(target);
+    // Prefer the explicit direction supplied by the backend.
+    let resolvedParentId = parentId;
+    let resolvedChildId = childId;
 
-        if (father) {
-          addUnique(result.father, father);
-        }
-      }
-
-      if (relation === "mother") {
-        const mother = peopleById.get(target);
-
-        if (mother) {
-          addUnique(result.mother, mother);
-        }
+    // Compatibility fallback for responses without parentId/childId.
+    if (!resolvedParentId || !resolvedChildId) {
+      if (relation === "father" || relation === "mother") {
+        resolvedParentId = source;
+        resolvedChildId = target;
+      } else if (relation === "son" || relation === "daughter") {
+        resolvedParentId = target;
+        resolvedChildId = source;
       }
     }
 
-    // Selected person is the target:
-    // Son/Daughter relationship identifies the parent
-    // at the source, whose gender determines the parent role.
-    if (
-      target === selectedPerson.id &&
-      (relation === "son" || relation === "daughter")
-    ) {
-      const parent = peopleById.get(source);
+    if (resolvedChildId !== selectedPerson.id || !resolvedParentId) {
+      continue;
+    }
 
-      if (!parent) {
-        continue;
-      }
+    const parent = peopleById.get(resolvedParentId);
+    if (!parent) continue;
 
-      const gender = parent.gender.trim().toLowerCase();
-
-      if (gender === "male") {
-        addUnique(result.father, parent);
-      } else if (gender === "female") {
-        addUnique(result.mother, parent);
-      }
+    const gender = parent.gender.trim().toLowerCase();
+    if (gender === "male") {
+      addUnique(result.father, parent);
+    } else if (gender === "female") {
+      addUnique(result.mother, parent);
     }
   }
 

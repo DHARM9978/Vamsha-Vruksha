@@ -289,6 +289,10 @@ export function AddPersonPage() {
   const [culturalInheritanceError, setCulturalInheritanceError] =
     useState("");
 
+  // Gotra is mandatory for every newly added family member.
+  // The other cultural attributes remain optional.
+  const [gotraError, setGotraError] = useState("");
+
   // ----------------------------------------------------------
   // Master data options
   // ----------------------------------------------------------
@@ -481,6 +485,7 @@ export function AddPersonPage() {
       setCultural(EMPTY_CULTURAL);
       setCulturalInheritedFrom("");
       setCulturalInheritanceError("");
+      setGotraError("");
       setMembersLoading(false);
       return;
     }
@@ -654,6 +659,7 @@ export function AddPersonPage() {
 
   function changeFamily(nextFamily: BackendFamily | null) {
     setFamily(nextFamily);
+    setGotraError("");
 
     setMembers([]);
 
@@ -721,6 +727,27 @@ export function AddPersonPage() {
       toast.error("Please select a gender.");
       return;
     }
+
+    // Gotra is required for every new member. Validate both presence and
+    // membership in the Gotra master options before sending the request.
+    const selectedGotraId = Number(cultural.gotra);
+    const isKnownGotra =
+      cultural.gotra.trim().length > 0 &&
+      Number.isSafeInteger(selectedGotraId) &&
+      selectedGotraId > 0 &&
+      (masterOptions?.gotra ?? []).some(
+        (option) => option.value === String(selectedGotraId),
+      );
+
+    if (!isKnownGotra) {
+      setGotraError("Please select a valid Gotra.");
+      toast.error(
+        "Gotra is required. Please select a Gotra before adding this person.",
+      );
+      return;
+    }
+
+    setGotraError("");
 
     // A person must be linked to an existing family member.
     // Both Relationship Type and Existing Family Member are mandatory.
@@ -830,8 +857,9 @@ export function AddPersonPage() {
         currentAddress:
           values.currentAddress?.trim() || "",
 
-        // Inherited values or manually edited values.
-        gotraId: toOptionalId(cultural.gotra),
+        // Gotra is mandatory for newly added family members.
+        // The other cultural master IDs remain optional.
+        gotraId: selectedGotraId,
 
         sutraId: toOptionalId(cultural.sutra),
 
@@ -1418,14 +1446,20 @@ export function AddPersonPage() {
               >
                 <CulturalFields
                   value={cultural}
-                  onChange={(patch) =>
+                  onChange={(patch) => {
                     setCultural((current) => ({
                       ...current,
                       ...patch,
-                    }))
-                  }
+                    }));
+
+                    if (patch.gotra?.trim()) {
+                      setGotraError("");
+                    }
+                  }}
                   options={masterOptions}
                   idPrefix="ap-cultural"
+                  requiredFields={["gotra"]}
+                  errors={{ gotra: gotraError }}
                 />
               </div>
             ) : (

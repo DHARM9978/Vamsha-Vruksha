@@ -371,6 +371,7 @@ async function getFamilyTree(familyId, options = {}) {
   const [familyRows] = await db.execute(
     `SELECT
        f.Family_Id,
+       f.Head_Person_Id,
        f.Family_Name,
        f.Reference_Id,
        f.Native_Place,
@@ -444,14 +445,24 @@ async function getFamilyTree(familyId, options = {}) {
         "TREE_HEAD_NOT_FOUND"
       );
     }
-  } else if (
-    !access.isGlobal &&
-    options.accessContext.anchorPersonId
-  ) {
+  } else if (!access.isGlobal && options.accessContext.anchorPersonId) {
+    // Ordinary Users retain their authorized anchor as the tree root.
     head =
       authorizedPeopleById.get(
         Number(options.accessContext.anchorPersonId)
       ) || null;
+  } else if (access.isGlobal && family.Head_Person_Id) {
+    // Admin tree roots come from the explicitly stored family head.
+    head =
+      authorizedPeopleById.get(Number(family.Head_Person_Id)) || null;
+
+    if (!head) {
+      throw createError(
+        "The configured family head is not a member of this family.",
+        409,
+        "INVALID_FAMILY_HEAD"
+      );
+    }
   }
 
   head = head || authorizedMembers[0];
@@ -551,126 +562,68 @@ async function getFamilyTree(familyId, options = {}) {
     }
   }
 
-  // Walk upward from the selected person to collect all known ancestors.
-  // This is the step missing from the previous implementation.
-  const ancestorIds = new Set([headId]);
-  const ancestorDepth = new Map([[headId, 0]]);
-  const ancestorQueue = [{ personId: headId, depth: 0 }];
+  // Build the tree downward from the selected family head.
+  // The head is generation zero: ancestors above the selected head are
+  // intentionally excluded. Explicit sibling relationships create separate
+  // branches at the same generation, and each sibling's descendants remain
+  // under that sibling branch.
+  const includedBloodlineIds = new Set([headId]);
+  const generationDepth = new Map([[headId, 0]]);
+  const traversalQueue = [{ personId: headId, depth: 0 }];
+  let queueIndex = 0;
 
-  while (ancestorQueue.length > 0) {
-    const current = ancestorQueue.shift();
-    const parents = parentsByChild.get(current.personId) || new Set();
+  while (queueIndex < traversalQueue.length) {
+    const current = traversalQueue[queueIndex];
+    queueIndex += 1;
 
-    for (const parentId of parents) {
-      if (current.depth >= maxDepth) {
-        truncated = true;
-        continue;
-      }
+    if (!current) continue;
 
-      const nextDepth = current.depth + 1;
-      const previousDepth = ancestorDepth.get(parentId);
+    const currentDepth = current.depth;
 
-      if (
-        previousDepth !== undefined &&
-        previousDepth <= nextDepth
-      ) {
-        continue;
-      }
-
-      if (
-        !ancestorIds.has(parentId) &&
-        ancestorIds.size >= maxNodes
-      ) {
-        truncated = true;
-        continue;
-      }
-
-      ancestorIds.add(parentId);
-      ancestorDepth.set(parentId, nextDepth);
-      ancestorQueue.push({
-        personId: parentId,
-        depth: nextDepth,
-      });
-    }
-  }
-
-  // Start the full descendant traversal from the oldest ancestors found.
-  // Descending from these roots includes the selected person's siblings
-  // and the other branches of the same bloodline.
-  const topAncestorIds = [...ancestorIds].filter((personId) => {
-    const parents = parentsByChild.get(personId) || new Set();
-
-    return ![...parents].some((parentId) =>
-      ancestorIds.has(parentId)
-    );
-  });
-
-  const includedBloodlineIds = new Set(ancestorIds);
-  const generationDepth = new Map();
-
-  for (const rootId of topAncestorIds) {
-    generationDepth.set(rootId, 0);
-  }
-
-  const descendantQueue = topAncestorIds.map((personId) => ({
-    personId,
-    depth: 0,
-  }));
-
-  while (descendantQueue.length > 0) {
-    const current = descendantQueue.shift();
-
-    // Explicit sibling rows place siblings in the same generation.
-    // Shared-parent siblings are also discovered naturally because
-    // every child of each ancestor is traversed below.
+    // Siblings stay at the same generation as the current person.
     const siblings = siblingsByPerson.get(current.personId) || new Set();
 
     for (const siblingId of siblings) {
-      if (includedBloodlineIds.has(siblingId)) {
-        const knownDepth = generationDepth.get(siblingId);
+      const knownDepth = generationDepth.get(siblingId);
 
-        if (knownDepth === undefined || current.depth < knownDepth) {
-          generationDepth.set(siblingId, current.depth);
-          descendantQueue.push({
-            personId: siblingId,
-            depth: current.depth,
-          });
-        }
-
+      if (knownDepth !== undefined && knownDepth <= currentDepth) {
         continue;
       }
 
-      if (current.depth > maxDepth) {
+      if (currentDepth > maxDepth) {
         truncated = true;
         continue;
       }
 
-      if (includedBloodlineIds.size >= maxNodes) {
+      if (
+        !includedBloodlineIds.has(siblingId) &&
+        includedBloodlineIds.size >= maxNodes
+      ) {
         truncated = true;
         continue;
       }
 
       includedBloodlineIds.add(siblingId);
-      generationDepth.set(siblingId, current.depth);
-      descendantQueue.push({
+      generationDepth.set(siblingId, currentDepth);
+      traversalQueue.push({
         personId: siblingId,
-        depth: current.depth,
+        depth: currentDepth,
       });
     }
 
+    // Children are placed one generation below their parent.
     const children = childrenByParent.get(current.personId) || new Set();
 
     for (const childId of children) {
-      const childDepth = current.depth + 1;
-
-      if (childDepth > maxDepth) {
-        truncated = true;
-        continue;
-      }
-
+      const childDepth = currentDepth + 1;
       const knownDepth = generationDepth.get(childId);
 
       if (knownDepth !== undefined && knownDepth <= childDepth) {
+        continue;
+      }
+
+      if (childDepth > maxDepth) {
+        truncated = true;
         continue;
       }
 
@@ -684,17 +637,11 @@ async function getFamilyTree(familyId, options = {}) {
 
       includedBloodlineIds.add(childId);
       generationDepth.set(childId, childDepth);
-      descendantQueue.push({
+      traversalQueue.push({
         personId: childId,
         depth: childDepth,
       });
     }
-  }
-
-  // Any authorized bloodline person not reachable within the requested
-  // depth is intentionally omitted and marks the graph as truncated.
-  if (includedBloodlineIds.size < bloodlineIds.size) {
-    truncated = true;
   }
 
   // Spouses are collected only for included bloodline members.
@@ -777,6 +724,21 @@ async function getFamilyTree(familyId, options = {}) {
   );
 
   if (includedSpouseIds.size < allSpouseIds.length) {
+    truncated = true;
+  }
+
+  // A family member may be represented as a spouse rather than a
+  // bloodline node. Count both sets before reporting incomplete output.
+  const representedFamilyMemberIds = new Set([
+    ...includedBloodlineIds,
+    ...includedSpouseIds,
+  ]);
+
+  if (
+    authorizedMembers.some(
+      (person) => !representedFamilyMemberIds.has(Number(person.Person_Id))
+    )
+  ) {
     truncated = true;
   }
 

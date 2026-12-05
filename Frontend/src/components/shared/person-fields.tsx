@@ -87,11 +87,15 @@ export function CulturalFields({
   onChange,
   options,
   idPrefix = "cultural",
+  requiredFields = [],
+  errors = {},
 }: {
   value: CulturalAttributes;
   onChange: (patch: Partial<CulturalAttributes>) => void;
   options: MasterOptions;
   idPrefix?: string;
+  requiredFields?: readonly (keyof CulturalAttributes)[];
+  errors?: Partial<Record<keyof CulturalAttributes, string>>;
 }) {
   const keys = Object.keys(CULTURAL_FIELD_LABELS) as (keyof CulturalAttributes)[];
   const masterKeyFor: Record<keyof CulturalAttributes, MasterKey> = {
@@ -106,7 +110,13 @@ export function CulturalFields({
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       {keys.map((key) => (
-        <FormField key={key} label={CULTURAL_FIELD_LABELS[key]} htmlFor={`${idPrefix}-${key}`}>
+        <FormField
+          key={key}
+          label={CULTURAL_FIELD_LABELS[key]}
+          htmlFor={`${idPrefix}-${key}`}
+          required={requiredFields.includes(key)}
+          error={errors[key]}
+        >
           <SearchableSelect
             id={`${idPrefix}-${key}`}
             value={value[key] ?? ""}
