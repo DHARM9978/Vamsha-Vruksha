@@ -1,7 +1,15 @@
 const db = require("../config/db");
+const {
+  normalizeRelationship,
+  createRelationshipIndex,
+  addRelationshipsToIndex,
+  getRelationshipIds,
+  getBloodlineRootIds,
+  resolveFamilyTreeRoot,
+} = require("./familyTreeTraversal.service");
 
 const MAX_GENERATIONS = 20;
-const MAX_DESCENDANTS = 2000;
+const MAX_DESCENDANTS = 5000;
 
 // ======================================================
 // COMMON HELPERS
@@ -192,151 +200,39 @@ const mapPerson = (person, includePrivate = true) => {
 // NORMALIZE RELATIONSHIP TYPE
 // ======================================================
 
-const normalizeRelationType = (value) =>
-  String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[_\s]+/g, "-");
-
-// ======================================================
-// NORMALIZE RELATIONSHIP DIRECTION
-// ======================================================
-
-/*
-  Relationship direction follows relation.service.js.
-
-  A --Father/Mother--> B
-
-  A is the parent.
-  B is the child.
-
-  A --Son/Daughter--> B
-
-  A is the child.
-  B is the parent.
-
-  Reverse rows carry the reciprocal relation type, so both stored
-  directions normalize to the same parentId/childId pair.
-*/
-
 const normalizeRelation = (relation) => {
-  const sourceId = Number(relation.Person_Id);
+  const normalized = normalizeRelationship(relation);
+  if (!normalized) return null;
 
-  const targetId = Number(
-    relation.Related_Person_Id
-  );
-
-  const relationType = normalizeRelationType(
-    relation.Relation_Type
-  );
-
-  if (
-    !Number.isSafeInteger(sourceId) ||
-    sourceId <= 0 ||
-    !Number.isSafeInteger(targetId) ||
-    targetId <= 0 ||
-    sourceId === targetId
-  ) {
-    return null;
-  }
-
-  // Source is the parent for Father/Mother relationship labels.
-
-  if (
-    relationType === "father" ||
-    relationType === "mother"
-  ) {
+  if (normalized.kind === "parent-child") {
     return {
       type: "parent",
-      parentId: sourceId,
-      childId: targetId,
+      parentId: normalized.parentId,
+      childId: normalized.childId,
     };
   }
 
-  // Source is the child for Son/Daughter relationship labels.
-
-  if (
-    relationType === "son" ||
-    relationType === "daughter"
-  ) {
-    return {
-      type: "parent",
-      parentId: targetId,
-      childId: sourceId,
-    };
-  }
-
-  // Spouse relationship.
-
-  if (
-    relationType === "husband-wife" ||
-    relationType === "wife-husband"
-  ) {
+  if (normalized.kind === "marriage") {
     return {
       type: "spouse",
-      personId: sourceId,
-      relatedPersonId: targetId,
+      personId: normalized.sourceId,
+      relatedPersonId: normalized.targetId,
     };
   }
 
-  // Sibling relationship.
-
-  if (
-    relationType === "brother" ||
-    relationType === "sister"
-  ) {
+  if (normalized.kind === "sibling") {
     return {
       type: "sibling",
-      personId: sourceId,
-      relatedPersonId: targetId,
+      personId: normalized.sourceId,
+      relatedPersonId: normalized.targetId,
     };
   }
 
   return null;
 };
 
-// ======================================================
-// BIDIRECTIONAL RELATIONSHIP MAP
-// ======================================================
-
-const addBidirectionalLink = (
-  map,
-  firstId,
-  secondId
-) => {
-  const first = Number(firstId);
-
-  const second = Number(secondId);
-
-  if (
-    !Number.isSafeInteger(first) ||
-    first <= 0 ||
-    !Number.isSafeInteger(second) ||
-    second <= 0 ||
-    first === second
-  ) {
-    return;
-  }
-
-  if (!map.has(first)) {
-    map.set(first, new Set());
-  }
-
-  if (!map.has(second)) {
-    map.set(second, new Set());
-  }
-
-  map.get(first).add(second);
-
-  map.get(second).add(first);
-};
-
-// ======================================================
-// GET RELATIONSHIP IDS
-// ======================================================
-
-const getIds = (map, id) =>
-  [...(map.get(Number(id)) || [])];
+const getIds = (index, kind, id) =>
+  getRelationshipIds(index, kind, id);
 
 // ======================================================
 // FETCH SPOUSE FAMILY DETAILS
@@ -465,6 +361,7 @@ const getFamilyDetails = async (familyId, options = {}) => {
   const [familyRows] = await db.execute(
     `SELECT
        f.Family_Id,
+       f.Head_Person_Id,
        f.Reference_Id,
        f.Family_Name,
        f.Native_Place,
@@ -492,6 +389,11 @@ const getFamilyDetails = async (familyId, options = {}) => {
 
   const mappedFamily = {
     familyId: Number(family.Family_Id),
+
+    headPersonId:
+      family.Head_Person_Id == null
+        ? null
+        : Number(family.Head_Person_Id),
 
     referenceId: family.Reference_Id,
 
@@ -595,20 +497,37 @@ const getFamilyDetails = async (familyId, options = {}) => {
   // STEP 3: IDENTIFY FAMILY HEAD
   // ====================================================
 
-  /*
-    Preserve your existing project convention.
+  // Use the canonical family.Head_Person_Id for Admin family-wide details.
+  // A normal User starts from their linked person if it is in this selected
+  // bloodline family; otherwise the configured family head is usable only
+  // when that person is already in the User's authorized bloodline.
+  const peopleById = new Map(
+    memberRows.map((person) => [Number(person.Person_Id), person])
+  );
 
-    The person with the earliest Person_Id
-    in the selected family is the family head.
-  */
-
-  const headRow = isGlobal
-    ? memberRows[0]
-    : memberRows
-        .filter((person) => bloodlinePersonIds.has(Number(person.Person_Id)))
-        .sort((a, b) => Number(a.Person_Id) - Number(b.Person_Id))[0];
+  const headRow = resolveFamilyTreeRoot({
+    familyHeadPersonId: family.Head_Person_Id,
+    peopleById,
+    role: accessContext.role,
+    isGlobal,
+    anchorPersonId: accessContext.anchorPersonId,
+    allowedRootPersonIds: isGlobal ? null : bloodlinePersonIds,
+    allowMissing: !isGlobal,
+    // For a normal user's own bloodline, start the hierarchy at the
+    // configured family head when that person is part of the authorized
+    // bloodline. This makes the full ancestor generations visible instead
+    // of showing descendants from the linked account person only.
+    preferFamilyHeadForUser: !isGlobal,
+  });
 
   if (!headRow) {
+    if (isGlobal && canonicalHeadId !== null) {
+      throw createError(
+        "The configured family head is not a member of this family.",
+        409
+      );
+    }
+
     return {
       family: mappedFamily,
       headPerson: null,
@@ -618,8 +537,15 @@ const getFamilyDetails = async (familyId, options = {}) => {
       spouseFamilies: [],
       children: [],
       siblingBranches: [],
-      members: memberRows.map((person) => mapPerson(person, false)),
-      extendedFamilyOnly: true,
+      members: memberRows.map((person) => mapPerson(person, includePrivate)),
+      extendedFamilyOnly: false,
+      familyAccess: isGlobal
+        ? { scope: "global", isGlobal: true }
+        : {
+            scope: "relationship_based",
+            isGlobal: false,
+            anchorPersonId: Number(accessContext.anchorPersonId),
+          },
       meta: {
         totalMembers: memberRows.length,
         totalChildren: 0,
@@ -646,11 +572,7 @@ const getFamilyDetails = async (familyId, options = {}) => {
 
   // Relationship maps.
 
-  const spouseMap = new Map();
-
-  const siblingMap = new Map();
-
-  const childrenByParent = new Map();
+  const relationshipIndex = createRelationshipIndex();
 
   // Avoid repeatedly fetching the same relationships.
 
@@ -737,6 +659,8 @@ const getFamilyDetails = async (familyId, options = {}) => {
       [...freshIds, ...freshIds]
     );
 
+    const acceptedRelations = [];
+
     for (const relation of relations) {
       const sourceId = Number(relation.Person_Id);
       const targetId = Number(relation.Related_Person_Id);
@@ -753,6 +677,7 @@ const getFamilyDetails = async (familyId, options = {}) => {
       if (!isGlobal) {
         if (normalized.type === "spouse") {
           const permittedSpousePair =
+            (bloodlinePersonIds.has(sourceId) && bloodlinePersonIds.has(targetId)) ||
             (bloodlinePersonIds.has(sourceId) && allowedSpouseIds.has(targetId)) ||
             (bloodlinePersonIds.has(targetId) && allowedSpouseIds.has(sourceId));
 
@@ -770,55 +695,10 @@ const getFamilyDetails = async (familyId, options = {}) => {
         }
       }
 
-      // ----------------------------------------------
-      // SPOUSE
-      // ----------------------------------------------
-
-      if (normalized.type === "spouse") {
-        addBidirectionalLink(
-          spouseMap,
-          normalized.personId,
-          normalized.relatedPersonId
-        );
-
-        continue;
-      }
-
-      // ----------------------------------------------
-      // SIBLING
-      // ----------------------------------------------
-
-      if (normalized.type === "sibling") {
-        addBidirectionalLink(
-          siblingMap,
-          normalized.personId,
-          normalized.relatedPersonId
-        );
-
-        continue;
-      }
-
-      // ----------------------------------------------
-      // PARENT / CHILD
-      // ----------------------------------------------
-
-      if (normalized.type === "parent") {
-        if (
-          !childrenByParent.has(
-            normalized.parentId
-          )
-        ) {
-          childrenByParent.set(
-            normalized.parentId,
-            new Set()
-          );
-        }
-
-        childrenByParent
-          .get(normalized.parentId)
-          .add(normalized.childId);
-      }
+      acceptedRelations.push(relation);
     }
+
+    addRelationshipsToIndex(relationshipIndex, acceptedRelations);
   };
 
   // ====================================================
@@ -829,17 +709,13 @@ const getFamilyDetails = async (familyId, options = {}) => {
 
   // Get family head spouses.
 
-  const headSpouseIds = getIds(
-    spouseMap,
-    headId
-  ).filter((id) => isGlobal || allowedSpouseIds.has(id)).sort((a, b) => a - b);
+  const headSpouseIds = getIds(relationshipIndex, "spouses", headId)
+    .filter((id) => isGlobal || bloodlinePersonIds.has(id) || allowedSpouseIds.has(id))
+    .sort((a, b) => a - b);
 
   // Get family head siblings.
 
-  const headSiblingIds = getIds(
-    siblingMap,
-    headId
-  )
+  const headSiblingIds = getIds(relationshipIndex, "siblings", headId)
     .filter((id) => id !== headId && (isGlobal || bloodlinePersonIds.has(id)))
     .sort((a, b) => a - b);
 
@@ -869,9 +745,7 @@ const getFamilyDetails = async (familyId, options = {}) => {
     - Circular family relationships.
   */
 
-  const visitedBloodline = new Set([
-    headId,
-  ]);
+  const visitedBloodline = new Set(isGlobal ? [headId] : []);
 
   const descendantsCount = {
     value: 0,
@@ -960,11 +834,11 @@ const getFamilyDetails = async (familyId, options = {}) => {
     // GET PERSON'S SPOUSE(S)
     // ----------------------------------------------
 
-    const spouseIds = getIds(
-      spouseMap,
-      id
-    )
-      .filter((spouseId) => spouseId !== id && (isGlobal || allowedSpouseIds.has(spouseId)))
+    const spouseIds = getIds(relationshipIndex, "spouses", id)
+      .filter((spouseId) =>
+        spouseId !== id &&
+        (isGlobal || bloodlinePersonIds.has(spouseId) || allowedSpouseIds.has(spouseId))
+      )
       .sort((a, b) => a - b);
 
     await ensurePeople(spouseIds);
@@ -987,7 +861,7 @@ const getFamilyDetails = async (familyId, options = {}) => {
 
     for (const parentId of parentIds) {
       const relatedChildren =
-        childrenByParent.get(parentId);
+        getIds(relationshipIndex, "children", parentId);
 
       if (!relatedChildren) continue;
 
@@ -1021,6 +895,9 @@ const getFamilyDetails = async (familyId, options = {}) => {
 
     for (const spouseId of spouseIds) {
       nextPath.add(spouseId);
+      if (!isGlobal && bloodlinePersonIds.has(spouseId)) {
+        visitedBloodline.add(spouseId);
+      }
     }
 
     // ----------------------------------------------
@@ -1070,134 +947,137 @@ const getFamilyDetails = async (familyId, options = {}) => {
   };
 
   // ====================================================
-  // STEP 10: BUILD FAMILY HEAD'S DESCENDANTS
+  // STEP 10: BUILD THE VISIBLE BLOODLINE HIERARCHY
   // ====================================================
-
-  /*
-    The family head and spouse(s) are at the root level.
-
-    Their children begin at Generation 2.
-  */
-
-  const headParentIds = [
-    headId,
-    ...validHeadSpouseIds,
-  ];
-
-  await loadRelationsFor(headParentIds);
-
-  const directChildIds = new Set();
-
-  for (const parentId of headParentIds) {
-    const relatedChildren =
-      childrenByParent.get(parentId) || [];
-
-    for (const childId of relatedChildren) {
-      const id = Number(childId);
-
-      if (
-        id !== headId &&
-        !validHeadSpouseIds.includes(id) &&
-        (isGlobal || bloodlinePersonIds.has(id))
-      ) {
-        directChildIds.add(id);
-      }
-    }
-  }
-
-  const orderedDirectChildIds = [
-    ...directChildIds,
-  ].sort((a, b) => a - b);
-
-  await ensurePeople(orderedDirectChildIds);
 
   const children = [];
-
-  for (const childId of orderedDirectChildIds) {
-    if (
-      !peopleCache.has(childId) ||
-      visitedBloodline.has(childId)
-    ) {
-      continue;
-    }
-
-    if (
-      descendantsCount.value >= MAX_DESCENDANTS
-    ) {
-      truncated.value = true;
-      break;
-    }
-
-    const childNode = await buildPersonNode(
-      childId,
-      1,
-      new Set([headId]),
-      true
-    );
-
-    if (childNode) {
-      children.push(childNode);
-    }
-  }
-
-  // ====================================================
-  // STEP 11: BUILD SIBLING BRANCHES
-  // ====================================================
-
-  /*
-    IMPORTANT:
-
-    A brother or sister of the family head must remain
-    at the SAME hierarchy level as the family head.
-
-    The sibling is NOT treated as the head's child.
-
-    However, the sibling's:
-    - Spouse(s)
-    - Children
-    - Grandchildren
-    - Great-grandchildren
-    - Further descendants
-
-    are recursively included.
-  */
-
   const siblingBranches = [];
+  const bloodlineRootNodes = [];
 
-  for (const siblingId of headSiblingIds) {
-    if (
-      !peopleCache.has(siblingId) ||
-      visitedBloodline.has(siblingId) ||
-      validHeadSpouseIds.includes(siblingId)
-    ) {
-      continue;
+  if (isGlobal) {
+    // Admin keeps the canonical family-head hierarchy.
+    const headParentIds = [
+      headId,
+      ...validHeadSpouseIds,
+    ];
+
+    await loadRelationsFor(headParentIds);
+
+    const directChildIds = new Set();
+
+    for (const parentId of headParentIds) {
+      const relatedChildren = getIds(relationshipIndex, "children", parentId);
+
+      for (const childId of relatedChildren) {
+        const id = Number(childId);
+        if (
+          id !== headId &&
+          !validHeadSpouseIds.includes(id)
+        ) {
+          directChildIds.add(id);
+        }
+      }
     }
 
-    const siblingNode = await buildPersonNode(
-      siblingId,
-      0,
-      new Set([headId]),
-      false
+    const orderedDirectChildIds = [...directChildIds].sort((a, b) => a - b);
+    await ensurePeople(orderedDirectChildIds);
+
+    for (const childId of orderedDirectChildIds) {
+      if (!peopleCache.has(childId) || visitedBloodline.has(childId)) continue;
+      if (descendantsCount.value >= MAX_DESCENDANTS) {
+        truncated.value = true;
+        break;
+      }
+
+      const childNode = await buildPersonNode(
+        childId,
+        1,
+        new Set([headId]),
+        true
+      );
+      if (childNode) children.push(childNode);
+    }
+
+    // Siblings of the canonical family head remain at the same root level.
+    for (const siblingId of headSiblingIds) {
+      if (
+        !peopleCache.has(siblingId) ||
+        visitedBloodline.has(siblingId) ||
+        validHeadSpouseIds.includes(siblingId)
+      ) continue;
+
+      const siblingNode = await buildPersonNode(
+        siblingId,
+        0,
+        new Set([headId]),
+        false
+      );
+      if (!siblingNode) continue;
+
+      siblingBranches.push({
+        person: mapPerson(peopleCache.get(siblingId), includePrivate),
+        spouse: null,
+        spouses: [],
+        spousePersonId: siblingNode.spousePersonId,
+        children: siblingNode.children,
+      });
+    }
+  } else {
+    // A normal User's access context already contains the full connected
+    // bloodline discovered in both directions from the linked person. Build
+    // a forest from every top-level authorized ancestor instead of anchoring
+    // the hierarchy at the linked person and only following descendants.
+    const authorizedBloodlineIds = new Set(
+      [...bloodlinePersonIds]
+        .map(Number)
+        .filter((id) => Number.isSafeInteger(id) && id > 0)
+    );
+    const orderedBloodlineIds = [...authorizedBloodlineIds].sort((a, b) => a - b);
+
+    await ensurePeople(orderedBloodlineIds);
+    await loadRelationsFor(orderedBloodlineIds);
+
+    // A root is a bloodline member with no recorded parent inside this
+    // caller's authorized bloodline. Parents outside that scope are not
+    // expanded, so spouse-side or unrelated family branches cannot leak in.
+    const rootIds = getBloodlineRootIds(
+      relationshipIndex,
+      orderedBloodlineIds,
+      [headId, accessContext.anchorPersonId]
     );
 
-    if (!siblingNode) continue;
+    // Build every independent root branch. The visited set prevents duplicate
+    // people when two parents point to the same child or a malformed cycle exists.
+    for (const rootId of rootIds) {
+      if (visitedBloodline.has(rootId) || !peopleCache.has(rootId)) continue;
 
-    siblingBranches.push({
-      person: mapPerson(
-        peopleCache.get(siblingId),
-        includePrivate
-      ),
+      const rootNode = await buildPersonNode(
+        rootId,
+        0,
+        new Set(),
+        false
+      );
+      if (rootNode) bloodlineRootNodes.push(rootNode);
+    }
 
-      spouse: null,
+    // A disconnected/cyclic component may not have a zero-parent root. Add
+    // any still-unvisited authorized member as a separate visible root rather
+    // than silently omitting that person from Family Details.
+    for (const personId of orderedBloodlineIds) {
+      if (visitedBloodline.has(personId) || !peopleCache.has(personId)) continue;
 
-      spouses: [],
+      const rootNode = await buildPersonNode(
+        personId,
+        0,
+        new Set(),
+        false
+      );
+      if (rootNode) bloodlineRootNodes.push(rootNode);
+    }
 
-      spousePersonId:
-        siblingNode.spousePersonId,
-
-      children:
-        siblingNode.children,
-    });
+    if (visitedBloodline.size < orderedBloodlineIds.length) {
+      truncated.value = true;
+    }
   }
 
   // ====================================================
@@ -1217,9 +1097,12 @@ const getFamilyDetails = async (familyId, options = {}) => {
 
   for (const personId of visitedBloodline) {
     const spouseIds = getIds(
-      spouseMap,
+      relationshipIndex,
+      "spouses",
       personId
-    ).filter((spouseId) => isGlobal || allowedSpouseIds.has(spouseId));
+    ).filter((spouseId) =>
+      isGlobal || bloodlinePersonIds.has(spouseId) || allowedSpouseIds.has(spouseId)
+    );
 
     for (const spouseId of spouseIds) {
       if (peopleCache.has(spouseId)) {
@@ -1271,7 +1154,7 @@ const getFamilyDetails = async (familyId, options = {}) => {
   // ====================================================
 
   const getMappedSpouses = (personId) =>
-    getIds(spouseMap, personId)
+    getIds(relationshipIndex, "spouses", personId)
       .map((id) => peopleCache.get(id))
       .filter(Boolean)
       .map(mapSpouse);
@@ -1343,6 +1226,19 @@ const getFamilyDetails = async (familyId, options = {}) => {
     }
   );
 
+  const mappedBloodlineRoots = bloodlineRootNodes.map((rootNode) => {
+    const rootPersonId = Number(rootNode.personId);
+    const spouses = getMappedSpouses(rootPersonId);
+
+    return {
+      person: mapPerson(peopleCache.get(rootPersonId), includePrivate),
+      spouse: spouses[0] || null,
+      spouses,
+      spousePersonId: spouses[0]?.personId || null,
+      children: (rootNode.children || []).map(attachSpouseDetails),
+    };
+  });
+
   // ====================================================
   // STEP 16: FINAL FAMILY DETAILS RESPONSE
   // ====================================================
@@ -1382,9 +1278,14 @@ const getFamilyDetails = async (familyId, options = {}) => {
 
     children: mappedChildren,
 
-    // Brothers and sisters at the same root level.
+    // Brothers and sisters at the same root level (Admin hierarchy).
 
     siblingBranches: mappedSiblingBranches,
+
+    // Ordinary Users receive a forest rooted at the highest recorded
+    // ancestors in their authorized bloodline, including generations above
+    // the linked account person. Admin continues to use the canonical head.
+    ...(!isGlobal ? { bloodlineRoots: mappedBloodlineRoots } : {}),
 
     // Preserve every person assigned to this family,
     // including people without relationship records.

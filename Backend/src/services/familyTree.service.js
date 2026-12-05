@@ -1,26 +1,12 @@
 const db = require("../config/db");
-
-const MARRIAGE_RELATIONS = new Set([
-  "husband-wife",
-  "wife-husband",
-  "spouse",
-  "married",
-]);
-
-const PARENT_RELATIONS = new Set([
-  "father",
-  "mother",
-  "son",
-  "daughter",
-  "parent",
-  "child",
-]);
-
-const SIBLING_RELATIONS = new Set([
-  "brother",
-  "sister",
-  "sibling",
-]);
+const {
+  RELATION_KINDS,
+  createRelationshipIndex,
+  addRelationshipsToIndex,
+  getRelationshipEdges,
+  selectAuthorizedBloodline,
+  resolveFamilyTreeRoot,
+} = require("./familyTreeTraversal.service");
 
 const RELATION_BATCH_SIZE = 200;
 const PERSON_BATCH_SIZE = 500;
@@ -91,12 +77,6 @@ const parseBoundedInteger = (
   return parsed;
 };
 
-const normalize = (value) =>
-  String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[_\s]+/g, "-");
-
 const uniquePositiveIds = (values) =>
   [...new Set(
     (Array.isArray(values) ? values : [])
@@ -123,64 +103,6 @@ const personName = (person) =>
     .join(" ")
     .trim() || `Person ${person.Person_Id}`;
 
-const classify = (relationType) => {
-  const relation = normalize(relationType);
-
-  if (MARRIAGE_RELATIONS.has(relation)) {
-    return { kind: "marriage" };
-  }
-
-  if (SIBLING_RELATIONS.has(relation)) {
-    return { kind: "sibling" };
-  }
-
-  if (PARENT_RELATIONS.has(relation)) {
-    return { kind: "parent-child" };
-  }
-
-  return { kind: "other" };
-};
-
-const getParentChildIds = (edge) => {
-  const relation = normalize(edge.Relation_Type);
-  const sourceId = Number(edge.Person_Id);
-  const targetId = Number(edge.Related_Person_Id);
-
-  // Canonical convention from relation.service.js:
-  // Father/Mother: source person is the parent.
-  // Son/Daughter: source person is the child.
-  // The reverse relationship row carries the corresponding reverse label.
-  if (relation === "father" || relation === "mother") {
-    return {
-      parentId: sourceId,
-      childId: targetId,
-    };
-  }
-
-  if (relation === "son" || relation === "daughter") {
-    return {
-      parentId: targetId,
-      childId: sourceId,
-    };
-  }
-
-  if (relation === "parent") {
-    return {
-      parentId: sourceId,
-      childId: targetId,
-    };
-  }
-
-  if (relation === "child") {
-    return {
-      parentId: targetId,
-      childId: sourceId,
-    };
-  }
-
-  return null;
-};
-
 const toNode = (person, headId, bloodlineIds) => {
   const id = Number(person.Person_Id);
 
@@ -196,7 +118,7 @@ const toNode = (person, headId, bloodlineIds) => {
       dob: person.DOB || null,
       originalNative: person.Original_Native || null,
       isSelectedFamilyMember: bloodlineIds.has(id),
-      isFamilyHead: id === headId,
+      isTreeRoot: id === headId,
     },
   };
 };
@@ -431,293 +353,149 @@ async function getFamilyTree(familyId, options = {}) {
     options.headPersonId === null ||
     options.headPersonId === ""
       ? null
-      : positiveId(options.headPersonId, "Head person ID");
+      : options.headPersonId;
 
-  let head = null;
-
-  if (requestedHeadId !== null) {
-    head = authorizedPeopleById.get(requestedHeadId) || null;
-
-    if (!head) {
-      throw createError(
-        "Selected Family Head is not part of this authorized family tree.",
-        404,
-        "TREE_HEAD_NOT_FOUND"
-      );
-    }
-  } else if (!access.isGlobal && options.accessContext.anchorPersonId) {
-    // Ordinary Users retain their authorized anchor as the tree root.
-    head =
-      authorizedPeopleById.get(
-        Number(options.accessContext.anchorPersonId)
-      ) || null;
-  } else if (access.isGlobal && family.Head_Person_Id) {
-    // Admin tree roots come from the explicitly stored family head.
-    head =
-      authorizedPeopleById.get(Number(family.Head_Person_Id)) || null;
-
-    if (!head) {
-      throw createError(
-        "The configured family head is not a member of this family.",
-        409,
-        "INVALID_FAMILY_HEAD"
-      );
-    }
-  }
-
-  head = head || authorizedMembers[0];
+  const head = resolveFamilyTreeRoot({
+    familyHeadPersonId: family.Head_Person_Id,
+    requestedPersonId: requestedHeadId,
+    peopleById: authorizedPeopleById,
+    role: options.accessContext.role,
+    isGlobal: access.isGlobal,
+    anchorPersonId: options.accessContext.anchorPersonId,
+  });
 
   const headId = Number(head.Person_Id);
-
-  // Keep the selected person first. Apply maxNodes to the authorized
-  // bloodline node set, then use any remaining capacity for spouse nodes.
-  const orderedBloodlineMembers = [
-    head,
-    ...authorizedMembers.filter(
-      (person) => Number(person.Person_Id) !== headId
-    ),
-  ];
-
-  const bloodlineMembers = orderedBloodlineMembers.slice(0, maxNodes);
-  let truncated = bloodlineMembers.length < authorizedMembers.length;
-
   const bloodlineIds = new Set(
-    bloodlineMembers.map((person) => Number(person.Person_Id))
+    authorizedMembers.map((person) => Number(person.Person_Id))
   );
 
-  const bloodlineRelations = await fetchRelationships([
-    ...bloodlineIds,
-  ]);
+  // Load relationship rows only for the already-authorized bloodline person
+  // set. The shared index canonicalizes direction and deduplicates reciprocal
+  // rows; authorization remains owned by the calling service.
+  const bloodlineRelations = await fetchRelationships([...bloodlineIds]);
+  const relationshipIndex = createRelationshipIndex();
+  addRelationshipsToIndex(relationshipIndex, bloodlineRelations);
 
-  const parentChildEdgeRows = new Map();
-  const siblingEdgeRows = new Map();
+  let includedBloodlineIds;
+  let parentChildEdges;
+  let siblingEdges;
+  let truncated = false;
+
+  if (access.isGlobal) {
+    // Admin receives the complete selected family graph, including recorded
+    // ancestors above family.Head_Person_Id and all other family branches.
+    // The canonical head remains the highlighted/focus person, not a cutoff
+    // that removes their parents or earlier generations.
+    let selection;
+    try {
+      selection = selectAuthorizedBloodline(
+        relationshipIndex,
+        bloodlineIds,
+        { maxNodes }
+      );
+    } catch (error) {
+      if (error?.code === "FAMILY_TREE_NODE_LIMIT_EXCEEDED") {
+        throw createError(
+          `This family's complete tree exceeds the configured node limit of ${maxNodes}. Increase maxNodes or review the family size.`,
+          413,
+          "FAMILY_TREE_NODE_LIMIT_EXCEEDED"
+        );
+      }
+      throw error;
+    }
+
+    includedBloodlineIds = selection.includedPersonIds;
+    parentChildEdges = selection.parentChildEdges;
+    siblingEdges = selection.siblingEdges;
+  } else {
+    // A normal User's access context is already the complete connected
+    // bloodline discovered from the linked person in BOTH directions
+    // (parents/ancestors and children/descendants), plus siblings. Do not
+    // traverse downward from the linked person again: that would discard
+    // every generation above them.
+    let selection;
+    try {
+      selection = selectAuthorizedBloodline(
+        relationshipIndex,
+        bloodlineIds,
+        { maxNodes }
+      );
+    } catch (error) {
+      if (error?.code === "FAMILY_TREE_NODE_LIMIT_EXCEEDED") {
+        throw createError(
+          `Your authorized bloodline exceeds the requested tree limit of ${maxNodes}. Increase maxNodes to load the complete tree.`,
+          413,
+          "FAMILY_TREE_NODE_LIMIT_EXCEEDED"
+        );
+      }
+      throw error;
+    }
+
+    includedBloodlineIds = selection.includedPersonIds;
+    parentChildEdges = selection.parentChildEdges;
+    siblingEdges = selection.siblingEdges;
+  }
+
+  const parentChildEdgeRows = new Map(
+    parentChildEdges.map((edge) => [
+      edge.pairKey,
+      {
+        row: edge.row,
+        parentChild: {
+          parentId: edge.parentId,
+          childId: edge.childId,
+        },
+      },
+    ])
+  );
+
+  const siblingEdgeRows = new Map(
+    siblingEdges.map((edge) => [edge.pairKey, edge.row])
+  );
+
   const spouseEdgeRows = new Map();
   const spouseIds = new Set();
 
-  const parentsByChild = new Map();
-  const childrenByParent = new Map();
-  const siblingsByPerson = new Map();
+  // Spouses are displayed beside included bloodline members but are never
+  // traversed into their own parents, siblings or descendants. Ordinary
+  // Users may see only spouse IDs already granted by familyAccess.service.
+  const marriageEdges = getRelationshipEdges(
+    relationshipIndex,
+    RELATION_KINDS.MARRIAGE
+  );
 
-  const addToAdjacency = (map, key, value) => {
-    if (!map.has(key)) map.set(key, new Set());
-    map.get(key).add(value);
-  };
-
-  // First normalize every authorized bloodline edge. Reciprocal
-  // parent/child and sibling rows are deduplicated for graph layout.
-  for (const row of bloodlineRelations) {
-    const sourceId = Number(row.Person_Id);
-    const targetId = Number(row.Related_Person_Id);
-
-    if (
-      !Number.isSafeInteger(sourceId) ||
-      sourceId <= 0 ||
-      !Number.isSafeInteger(targetId) ||
-      targetId <= 0 ||
-      sourceId === targetId
-    ) {
-      continue;
-    }
-
-    const relationKind = classify(row.Relation_Type).kind;
-
-    if (
-      relationKind === "parent-child" &&
-      bloodlineIds.has(sourceId) &&
-      bloodlineIds.has(targetId)
-    ) {
-      const parentChild = getParentChildIds(row);
-      if (!parentChild) continue;
-
-      const { parentId, childId } = parentChild;
-      const edgeKey = `${parentId}:${childId}`;
-
-      if (!parentChildEdgeRows.has(edgeKey)) {
-        parentChildEdgeRows.set(edgeKey, {
-          row,
-          parentChild,
-        });
-      }
-
-      addToAdjacency(childrenByParent, parentId, childId);
-      addToAdjacency(parentsByChild, childId, parentId);
-      continue;
-    }
-
-    if (
-      relationKind === "sibling" &&
-      bloodlineIds.has(sourceId) &&
-      bloodlineIds.has(targetId)
-    ) {
-      const pairKey = [sourceId, targetId]
-        .sort((a, b) => a - b)
-        .join(":");
-
-      if (!siblingEdgeRows.has(pairKey)) {
-        siblingEdgeRows.set(pairKey, row);
-      }
-
-      addToAdjacency(siblingsByPerson, sourceId, targetId);
-      addToAdjacency(siblingsByPerson, targetId, sourceId);
-    }
-  }
-
-  // Build the tree downward from the selected family head.
-  // The head is generation zero: ancestors above the selected head are
-  // intentionally excluded. Explicit sibling relationships create separate
-  // branches at the same generation, and each sibling's descendants remain
-  // under that sibling branch.
-  const includedBloodlineIds = new Set([headId]);
-  const generationDepth = new Map([[headId, 0]]);
-  const traversalQueue = [{ personId: headId, depth: 0 }];
-  let queueIndex = 0;
-
-  while (queueIndex < traversalQueue.length) {
-    const current = traversalQueue[queueIndex];
-    queueIndex += 1;
-
-    if (!current) continue;
-
-    const currentDepth = current.depth;
-
-    // Siblings stay at the same generation as the current person.
-    const siblings = siblingsByPerson.get(current.personId) || new Set();
-
-    for (const siblingId of siblings) {
-      const knownDepth = generationDepth.get(siblingId);
-
-      if (knownDepth !== undefined && knownDepth <= currentDepth) {
-        continue;
-      }
-
-      if (currentDepth > maxDepth) {
-        truncated = true;
-        continue;
-      }
-
-      if (
-        !includedBloodlineIds.has(siblingId) &&
-        includedBloodlineIds.size >= maxNodes
-      ) {
-        truncated = true;
-        continue;
-      }
-
-      includedBloodlineIds.add(siblingId);
-      generationDepth.set(siblingId, currentDepth);
-      traversalQueue.push({
-        personId: siblingId,
-        depth: currentDepth,
-      });
-    }
-
-    // Children are placed one generation below their parent.
-    const children = childrenByParent.get(current.personId) || new Set();
-
-    for (const childId of children) {
-      const childDepth = currentDepth + 1;
-      const knownDepth = generationDepth.get(childId);
-
-      if (knownDepth !== undefined && knownDepth <= childDepth) {
-        continue;
-      }
-
-      if (childDepth > maxDepth) {
-        truncated = true;
-        continue;
-      }
-
-      if (
-        !includedBloodlineIds.has(childId) &&
-        includedBloodlineIds.size >= maxNodes
-      ) {
-        truncated = true;
-        continue;
-      }
-
-      includedBloodlineIds.add(childId);
-      generationDepth.set(childId, childDepth);
-      traversalQueue.push({
-        personId: childId,
-        depth: childDepth,
-      });
-    }
-  }
-
-  // Spouses are collected only for included bloodline members.
-  // Their own parents, siblings and descendants are never traversed.
-  for (const row of bloodlineRelations) {
-    if (classify(row.Relation_Type).kind !== "marriage") {
-      continue;
-    }
-
-    const sourceId = Number(row.Person_Id);
-    const targetId = Number(row.Related_Person_Id);
+  for (const edge of marriageEdges) {
+    const sourceId = edge.sourceId;
+    const targetId = edge.targetId;
     const sourceIsBloodline = includedBloodlineIds.has(sourceId);
     const targetIsBloodline = includedBloodlineIds.has(targetId);
 
-    if (!sourceIsBloodline && !targetIsBloodline) {
-      continue;
-    }
+    if (!sourceIsBloodline && !targetIsBloodline) continue;
 
-    if (sourceIsBloodline && targetIsBloodline) {
-      const pairKey = [sourceId, targetId]
-        .sort((a, b) => a - b)
-        .join(":");
+    const pairKey = edge.pairKey;
+    spouseEdgeRows.set(pairKey, edge.row);
 
-      if (!spouseEdgeRows.has(pairKey)) {
-        spouseEdgeRows.set(pairKey, row);
+    if (sourceIsBloodline !== targetIsBloodline) {
+      const spouseId = sourceIsBloodline ? targetId : sourceId;
+
+      if (
+        !access.isGlobal &&
+        !access.spousePersonIds.has(spouseId)
+      ) {
+        spouseEdgeRows.delete(pairKey);
+        continue;
       }
 
-      continue;
-    }
-
-    const spouseId = sourceIsBloodline ? targetId : sourceId;
-
-    if (
-      !access.isGlobal &&
-      !access.spousePersonIds.has(spouseId)
-    ) {
-      continue;
-    }
-
-    const pairKey = [sourceId, targetId]
-      .sort((a, b) => a - b)
-      .join(":");
-
-    if (!spouseEdgeRows.has(pairKey)) {
-      spouseEdgeRows.set(pairKey, row);
-    }
-
-    spouseIds.add(spouseId);
-  }
-
-  // Retain only edges whose bloodline endpoints survived the depth and
-  // node limits. No spouse-side family members are added.
-  for (const [key, item] of [...parentChildEdgeRows.entries()]) {
-    if (
-      !includedBloodlineIds.has(item.parentChild.parentId) ||
-      !includedBloodlineIds.has(item.parentChild.childId)
-    ) {
-      parentChildEdgeRows.delete(key);
+      spouseIds.add(spouseId);
     }
   }
 
-  for (const [key, row] of [...siblingEdgeRows.entries()]) {
-    if (
-      !includedBloodlineIds.has(Number(row.Person_Id)) ||
-      !includedBloodlineIds.has(Number(row.Related_Person_Id))
-    ) {
-      siblingEdgeRows.delete(key);
-    }
-  }
-
-  // Reserve maxNodes capacity for bloodline members first.
+  // Reserve node capacity for bloodline members first, then directly
+  // connected spouses. Any omission is reflected in meta.truncated.
   const remainingNodeCapacity = Math.max(
     0,
     maxNodes - includedBloodlineIds.size
   );
-
   const allSpouseIds = [...spouseIds].sort((a, b) => a - b);
   const includedSpouseIds = new Set(
     allSpouseIds.slice(0, remainingNodeCapacity)
@@ -727,8 +505,6 @@ async function getFamilyTree(familyId, options = {}) {
     truncated = true;
   }
 
-  // A family member may be represented as a spouse rather than a
-  // bloodline node. Count both sets before reporting incomplete output.
   const representedFamilyMemberIds = new Set([
     ...includedBloodlineIds,
     ...includedSpouseIds,
@@ -742,20 +518,16 @@ async function getFamilyTree(familyId, options = {}) {
     truncated = true;
   }
 
-  for (const [key, row] of [...spouseEdgeRows.entries()]) {
+  for (const [pairKey, row] of [...spouseEdgeRows.entries()]) {
     const sourceId = Number(row.Person_Id);
     const targetId = Number(row.Related_Person_Id);
-
     const sourceAllowed =
-      includedBloodlineIds.has(sourceId) ||
-      includedSpouseIds.has(sourceId);
-
+      includedBloodlineIds.has(sourceId) || includedSpouseIds.has(sourceId);
     const targetAllowed =
-      includedBloodlineIds.has(targetId) ||
-      includedSpouseIds.has(targetId);
+      includedBloodlineIds.has(targetId) || includedSpouseIds.has(targetId);
 
     if (!sourceAllowed || !targetAllowed) {
-      spouseEdgeRows.delete(key);
+      spouseEdgeRows.delete(pairKey);
     }
   }
 
@@ -843,6 +615,8 @@ async function getFamilyTree(familyId, options = {}) {
       connectedMembers: Math.max(0, includedBloodlineIds.size - 1),
       spouseCount: includedSpouseIds.size,
       maxDepth,
+      traversalScope: access.isGlobal ? "family" : "authorized_bloodline",
+      rootPersonId: headId,
       truncated,
     },
   };
@@ -851,3 +625,4 @@ async function getFamilyTree(familyId, options = {}) {
 module.exports = {
   getFamilyTree,
 };
+// check

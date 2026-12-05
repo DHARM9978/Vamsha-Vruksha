@@ -73,6 +73,8 @@ interface FamilyTreeResponse {
     familyMembers: number;
     connectedMembers: number;
     maxDepth: number;
+    traversalScope?: "family" | "authorized_bloodline";
+    rootPersonId?: number;
     truncated: boolean;
   };
 }
@@ -335,7 +337,7 @@ export function TreePage() {
       >(
         `/families/${encodeURIComponent(
           familyId,
-        )}/tree?maxDepth=4&maxNodes=500`,
+        )}/tree?maxDepth=4&maxNodes=10000`,
       );
 
       if (
@@ -392,7 +394,7 @@ export function TreePage() {
     [],
   );
 
-  // Match the backend family head to its actual graph node ID.
+  // Match the backend-selected tree starting person to its graph node ID.
   const rootId = useMemo(() => {
     if (!tree?.headPerson) {
       return undefined;
@@ -642,7 +644,7 @@ export function TreePage() {
               <Card className="shadow-soft">
                 <CardContent className="p-4">
                   <p className="text-xs text-muted-foreground">
-                    Family head
+                    Tree starting person
                   </p>
 
                   <p className="mt-1 truncate text-sm font-semibold">
@@ -700,6 +702,9 @@ export function TreePage() {
                     rootId={rootId}
                     selectedId={selectedPerson?.id}
                     onSelect={handlePersonSelect}
+                    wheelSensitivity={
+                      tree.meta.traversalScope === "family" ? 0.36 : 0.18
+                    }
                   />
                 </CardContent>
               </Card>

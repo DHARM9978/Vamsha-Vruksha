@@ -84,6 +84,7 @@ type PersonFormValues = z.input<typeof addPersonSchema>;
 
 interface BackendFamily {
   familyId: number | string;
+  headPersonId?: number | string | null;
   familyName: string;
   referenceId: number | string | null;
   nativePlace: string | null;
@@ -207,15 +208,12 @@ function masterIdToFormValue(
 // ============================================================
 
 /**
- * The backend returns family members ordered by Person_Id ASC.
+ * Cultural defaults come from the explicitly configured family head
+ * (family.Head_Person_Id), never from Person_Id ordering.
  *
- * The existing project convention treats the earliest Person_Id
- * as the family head.
- *
- * All seven cultural master IDs are inherited from that person.
- *
- * Gotra falls back to family.Gotra_Id when the head person's
- * Gotra_Id is empty.
+ * Gotra falls back to family.Gotra_Id when the configured head's
+ * Gotra_Id is empty. If no family head is configured, no person is
+ * silently selected as a substitute; the family Gotra fallback remains.
  *
  * These values remain editable by the administrator.
  */
@@ -514,15 +512,21 @@ export function AddPersonPage() {
 
         if (cancelled) return;
 
-        // Earliest Person_Id is the existing family head.
-        const orderedMembers = [
-          ...allFamilyPeople,
-        ].sort(
-          (a, b) =>
-            Number(a.personId) - Number(b.personId),
+        // The canonical family head is explicitly stored on the family.
+        // Keep members ordered for display, but never infer the head from ID order.
+        const orderedMembers = [...allFamilyPeople].sort(
+          (a, b) => Number(a.personId) - Number(b.personId),
         );
 
-        const headPerson = orderedMembers[0] ?? null;
+        const configuredHeadId = selectedFamily.headPersonId == null
+          ? null
+          : Number(selectedFamily.headPersonId);
+
+        const headPerson = configuredHeadId === null
+          ? null
+          : orderedMembers.find(
+              (person) => Number(person.personId) === configuredHeadId,
+            ) ?? null;
 
         setMembers(orderedMembers);
 
@@ -1404,12 +1408,12 @@ export function AddPersonPage() {
               <div className="mb-4 rounded-xl border border-sage/30 bg-sage/5 px-4 py-3 text-sm">
                 {membersLoading ? (
                   <p className="text-muted-foreground">
-                    Loading the selected family's head details
-                    and cultural values…
+                    Loading the selected family's configured head
+                    details and cultural values…
                   </p>
                 ) : culturalInheritanceError ? (
                   <p className="text-muted-foreground">
-                    The existing family head's cultural values
+                    The configured family head's cultural values
                     could not be loaded. The family's Gotra,
                     when available, is prefilled. You can select
                     or edit the remaining values manually.
@@ -1417,7 +1421,7 @@ export function AddPersonPage() {
                 ) : culturalInheritedFrom ? (
                   <p className="text-foreground">
                     Cultural values have been prefilled from
-                    the family head{" "}
+                    the configured family head{" "}
                     <span className="font-semibold">
                       {culturalInheritedFrom}
                     </span>
@@ -1426,7 +1430,7 @@ export function AddPersonPage() {
                   </p>
                 ) : (
                   <p className="text-muted-foreground">
-                    No existing family head was found. The
+                    No configured family head was found. The
                     family's Gotra, when available, has been
                     prefilled. You can select or edit the
                     remaining values.

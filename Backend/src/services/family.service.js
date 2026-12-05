@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const { selectFamilyPickerIds } = require("./familyPickerScope.service");
 
 // ==========================================
 // CONFIGURATION
@@ -537,6 +538,7 @@ const normalizeReadAccess = (accessContext) => {
     return {
       isGlobal: true,
       familyIds: null,
+      bloodlineFamilyIds: null,
       personIds: null
     };
   }
@@ -556,6 +558,16 @@ const normalizeReadAccess = (accessContext) => {
     )
   ];
 
+  const bloodlineFamilyIds = [
+    ...new Set(
+      (Array.isArray(accessContext.bloodlineFamilyIds)
+        ? accessContext.bloodlineFamilyIds
+        : [])
+        .map(Number)
+        .filter((id) => Number.isSafeInteger(id) && id > 0)
+    )
+  ];
+
   const personIds = [
     ...new Set(
       (Array.isArray(accessContext.extendedPersonIds)
@@ -569,6 +581,7 @@ const normalizeReadAccess = (accessContext) => {
   return {
     isGlobal: false,
     familyIds,
+    bloodlineFamilyIds,
     personIds
   };
 };
@@ -713,6 +726,7 @@ const getAllFamilies = async ({ accessContext, page = 1, limit = 50 } = {}) => {
     const [rows] = await db.execute(
       `SELECT
          f.Family_Id AS familyId,
+         f.Head_Person_Id AS headPersonId,
          f.Reference_Id AS referenceId,
          f.Family_Name AS familyName,
          f.Native_Place AS nativePlace,
@@ -742,8 +756,11 @@ const getAllFamilies = async ({ accessContext, page = 1, limit = 50 } = {}) => {
 
     families = rows;
   } else {
-    const orderedFamilyIds = [...new Set(access.familyIds)]
-      .sort((a, b) => b - a);
+    // The family picker must list only bloodline families for which the
+    // normal User can open a family tree. Spouse-side/relative families may
+    // remain in the broader access context for limited relationship display,
+    // but must not appear as selectable family trees.
+    const orderedFamilyIds = selectFamilyPickerIds(access);
     totalFamilies = orderedFamilyIds.length;
     const pageFamilyIds = orderedFamilyIds.slice(offset, offset + validLimit);
 
@@ -751,6 +768,7 @@ const getAllFamilies = async ({ accessContext, page = 1, limit = 50 } = {}) => {
       const [rows] = await db.execute(
         `SELECT
            f.Family_Id AS familyId,
+           f.Head_Person_Id AS headPersonId,
            f.Reference_Id AS referenceId,
            f.Family_Name AS familyName,
            f.Native_Place AS nativePlace,

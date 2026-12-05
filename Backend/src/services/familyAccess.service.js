@@ -1,12 +1,6 @@
 const db = require("../config/db");
 const logger = require("../utils/logger");
-
-const RELATION_TYPES = Object.freeze({
-  PARENT: new Set(["father", "mother"]),
-  CHILD: new Set(["son", "daughter"]),
-  SIBLING: new Set(["brother", "sister"]),
-  SPOUSE: new Set(["husband-wife", "wife-husband"]),
-});
+const { normalizeRelationship } = require("./familyTreeTraversal.service");
 
 const RELATION_QUERY_BATCH_SIZE = 150;
 const PERSON_QUERY_BATCH_SIZE = 500;
@@ -45,12 +39,6 @@ const parsePositiveId = (value, fieldName = "userId") => {
 
 const normalizeEmail = (value) =>
   String(value || "").trim().toLowerCase();
-
-const normalizeRelationType = (value) =>
-  String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[_\s]+/g, "-");
 
 const toPositiveIdOrNull = (value) => {
   const id = Number(value);
@@ -564,58 +552,14 @@ const fetchRelationshipsForPeople = async (personIds) => {
 // ======================================================
 
 const getNeighborFromRelation = (relation) => {
-  const sourceId = Number(relation.Person_Id);
-  const targetId = Number(relation.Related_Person_Id);
+  const normalized = normalizeRelationship(relation);
+  if (!normalized) return null;
 
-  const type = normalizeRelationType(
-    relation.Relation_Type
-  );
-
-  if (
-    !Number.isSafeInteger(sourceId) ||
-    sourceId <= 0 ||
-    !Number.isSafeInteger(targetId) ||
-    targetId <= 0 ||
-    sourceId === targetId
-  ) {
-    return null;
-  }
-
-  if (RELATION_TYPES.PARENT.has(type)) {
-    // Stored convention: child -> parent.
-    return {
-      kind: "bloodline",
-      firstId: sourceId,
-      secondId: targetId,
-    };
-  }
-
-  if (RELATION_TYPES.CHILD.has(type)) {
-    // Stored convention: parent -> child.
-    return {
-      kind: "bloodline",
-      firstId: sourceId,
-      secondId: targetId,
-    };
-  }
-
-  if (RELATION_TYPES.SIBLING.has(type)) {
-    return {
-      kind: "bloodline",
-      firstId: sourceId,
-      secondId: targetId,
-    };
-  }
-
-  if (RELATION_TYPES.SPOUSE.has(type)) {
-    return {
-      kind: "spouse",
-      firstId: sourceId,
-      secondId: targetId,
-    };
-  }
-
-  return null;
+  return {
+    kind: normalized.kind === "marriage" ? "spouse" : "bloodline",
+    firstId: normalized.sourceId,
+    secondId: normalized.targetId,
+  };
 };
 
 // ======================================================

@@ -18,7 +18,7 @@ export interface FamilyTreeNodeData {
   dob: string | null;
   originalNative: string | null;
   isSelectedFamilyMember: boolean;
-  isFamilyHead: boolean;
+  isTreeRoot: boolean;
 }
 
 export interface FamilyTreeEdgeData {
@@ -46,6 +46,7 @@ interface FamilyTreeGraphProps {
   rootId?: string | undefined;
   selectedId?: string | undefined;
   onSelect?: ((person: FamilyTreeNodeData) => void) | undefined;
+  wheelSensitivity?: number | undefined;
 }
 
 interface CyElement {
@@ -303,7 +304,7 @@ function calculateGenerations(
 
   const primaryRoot =
     (rootId && nodeIds.has(rootId) ? rootId : undefined) ??
-    nodes.find((node) => node.data.isFamilyHead)?.data.id ??
+    nodes.find((node) => node.data.isTreeRoot)?.data.id ??
     nodes[0]?.data.id;
 
   const hasParent = new Set<string>();
@@ -491,7 +492,7 @@ function calculateNodePositions(
 
   const rootPersonId =
     (rootId && nodeById.has(rootId) ? rootId : undefined) ??
-    nodes.find((node) => node.data.isFamilyHead)?.data.id ??
+    nodes.find((node) => node.data.isTreeRoot)?.data.id ??
     nodes[0]?.data.id;
   if (!rootPersonId) return positions;
 
@@ -519,19 +520,9 @@ function calculateNodePositions(
     parentGroupsByChild.set(childGroup, parents);
   }
 
-  // Siblings directly related to the selected family head become separate
-  // root-level branches. Their own descendants remain under their branch.
-  const siblingRootGroups = new Set<string>();
-  for (const edge of edges) {
-    if (getRelationshipKind(edge.data) !== "sibling") continue;
-    const { source, target } = edge.data;
-    const siblingId = source === rootPersonId ? target : target === rootPersonId ? source : null;
-    if (!siblingId) continue;
-    const siblingGroup = spouseGroups.get(siblingId) ?? siblingId;
-    if (siblingGroup !== rootGroupId && membersByGroup.has(siblingGroup)) {
-      siblingRootGroups.add(siblingGroup);
-    }
-  }
+  // Layout must begin at the oldest visible parent generation, not at the
+  // logged-in person's node. Otherwise ancestors appear as detached side
+  // branches or are hidden above the selected root.
 
   const sortGroupMembers = (members: TreeNode[]) => {
     members.sort((a, b) => {
@@ -549,7 +540,7 @@ function calculateNodePositions(
   const groupWidth = (groupId: string) => {
     const members = membersByGroup.get(groupId) ?? [];
     const widths = members.map((member) =>
-      member.data.isFamilyHead ? HEAD_NODE_WIDTH : NODE_WIDTH,
+      member.data.isTreeRoot ? HEAD_NODE_WIDTH : NODE_WIDTH,
     );
     return widths.reduce((sum, width) => sum + width, 0) + Math.max(0, members.length - 1) * 28;
   };
@@ -565,7 +556,7 @@ function calculateNodePositions(
     measuring.add(groupId);
 
     const childIds = [...(childrenByGroup.get(groupId) ?? [])]
-      .filter((id) => id !== rootGroupId && !siblingRootGroups.has(id))
+      .filter((id) => id !== groupId)
       .sort((a, b) => {
         const aId = Math.min(...(membersByGroup.get(a) ?? []).map((n) => n.data.personId));
         const bId = Math.min(...(membersByGroup.get(b) ?? []).map((n) => n.data.personId));
@@ -595,7 +586,7 @@ function calculateNodePositions(
     let memberCursor = centerX - memberTotalWidth / 2;
 
     for (const member of members) {
-      const memberWidth = member.data.isFamilyHead ? HEAD_NODE_WIDTH : NODE_WIDTH;
+      const memberWidth = member.data.isTreeRoot ? HEAD_NODE_WIDTH : NODE_WIDTH;
       positions.set(member.data.id, {
         x: memberCursor + memberWidth / 2,
         y: depth * VERTICAL_GAP,
@@ -604,7 +595,7 @@ function calculateNodePositions(
     }
 
     const childIds = [...(childrenByGroup.get(groupId) ?? [])]
-      .filter((id) => id !== rootGroupId && !siblingRootGroups.has(id) && !visited.has(id))
+      .filter((id) => id !== groupId && !visited.has(id))
       .sort((a, b) => {
         const aId = Math.min(...(membersByGroup.get(a) ?? []).map((n) => n.data.personId));
         const bId = Math.min(...(membersByGroup.get(b) ?? []).map((n) => n.data.personId));
@@ -622,8 +613,43 @@ function calculateNodePositions(
     }
   }
 
-  const rootBranches = [rootGroupId, ...[...siblingRootGroups].filter((id) => id !== rootGroupId)];
-  const orderedBranches = rootBranches.filter((id, index) => rootBranches.indexOf(id) === index);
+  const structuralRoots = [...membersByGroup.keys()].filter(
+    (groupId) => !(parentGroupsByChild.get(groupId)?.size),
+  );
+
+  // Malformed cyclic data can leave a component without a natural root. Keep
+  // it visible by seeding the component from the selected person when needed.
+  if (structuralRoots.length === 0) {
+    structuralRoots.push(rootGroupId);
+  }
+
+  const reachesGroup = (startGroupId: string, targetGroupId: string) => {
+    const queue = [startGroupId];
+    const seen = new Set<string>();
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (!current || seen.has(current)) continue;
+      if (current === targetGroupId) return true;
+      seen.add(current);
+      for (const childId of childrenByGroup.get(current) ?? []) {
+        if (!seen.has(childId)) queue.push(childId);
+      }
+    }
+    return false;
+  };
+
+  // Put the top-level branch containing the selected/logged-in person first,
+  // while still laying out every other authorized root branch.
+  structuralRoots.sort((a, b) => {
+    const aContainsFocus = reachesGroup(a, rootGroupId);
+    const bContainsFocus = reachesGroup(b, rootGroupId);
+    if (aContainsFocus !== bContainsFocus) return aContainsFocus ? -1 : 1;
+    const aId = Math.min(...(membersByGroup.get(a) ?? []).map((n) => n.data.personId));
+    const bId = Math.min(...(membersByGroup.get(b) ?? []).map((n) => n.data.personId));
+    return aId - bId;
+  });
+
+  const orderedBranches = structuralRoots;
   const visited = new Set<string>();
   const rootWidths = orderedBranches.map((id) => measure(id));
   const rootTotalWidth = rootWidths.reduce((sum, width) => sum + width, 0) +
@@ -638,9 +664,8 @@ function calculateNodePositions(
     rootCursor += width + groupGap * 1.35;
   }
 
-  // Include any disconnected or otherwise unclassified components without
-  // dropping people from the graph. They are placed as additional root-level
-  // branches after the selected head and the head's directly linked siblings.
+  // Preserve disconnected or otherwise unclassified components without
+  // dropping people from the graph. They are placed as additional roots.
   const remaining = [...membersByGroup.keys()]
     .filter((id) => !visited.has(id))
     .sort((a, b) => {
@@ -774,44 +799,17 @@ function createGraphEdges(
 }
 
 // --------------------------------------------------
-// Keep the selected family head as the visual root
+// Preserve the complete authorized bloodline graph
 // --------------------------------------------------
 
-function removeAncestorsAboveRoot(
+function preserveCompleteBloodline(
   nodes: TreeNode[],
   edges: TreeEdge[],
-  rootId?: string,
 ): { nodes: TreeNode[]; edges: TreeEdge[] } {
-  if (!rootId || !nodes.some((node) => node.data.id === rootId)) {
-    return { nodes, edges };
-  }
-
-  const parentsByChild = new Map<string, Set<string>>();
-  for (const edge of edges) {
-    const relationship = getParentChildIds(edge.data);
-    if (!relationship) continue;
-    const parents = parentsByChild.get(relationship.childId) ?? new Set<string>();
-    parents.add(relationship.parentId);
-    parentsByChild.set(relationship.childId, parents);
-  }
-
-  // Walk upward from the selected head and hide all ancestors, but do not
-  // remove the head's siblings or any descendants connected to those branches.
-  const ancestors = new Set<string>();
-  const queue = [...(parentsByChild.get(rootId) ?? [])];
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (!current || ancestors.has(current)) continue;
-    ancestors.add(current);
-    for (const parent of parentsByChild.get(current) ?? []) queue.push(parent);
-  }
-
-  const visibleNodes = nodes.filter((node) => !ancestors.has(node.data.id));
-  const visibleIds = new Set(visibleNodes.map((node) => node.data.id));
-  const visibleEdges = edges.filter(
-    (edge) => visibleIds.has(edge.data.source) && visibleIds.has(edge.data.target),
-  );
-  return { nodes: visibleNodes, edges: visibleEdges };
+  // The backend has already restricted these nodes and edges to the caller's
+  // authorized scope. Do not prune ancestors above the linked person: normal
+  // Users must be able to see parents and earlier generations as well.
+  return { nodes, edges };
 }
 
 // --------------------------------------------------
@@ -824,6 +822,7 @@ export function FamilyTreeGraph({
   rootId,
   selectedId,
   onSelect,
+  wheelSensitivity = 0.18,
 }: FamilyTreeGraphProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<CyInstance | null>(null);
@@ -832,8 +831,8 @@ export function FamilyTreeGraph({
   const [fullscreen, setFullscreen] = useState(false);
 
   const visibleGraph = useMemo(
-    () => removeAncestorsAboveRoot(nodes, edges, rootId),
-    [nodes, edges, rootId],
+    () => preserveCompleteBloodline(nodes, edges),
+    [nodes, edges],
   );
 
   const nodePositions = useMemo(
@@ -847,7 +846,7 @@ export function FamilyTreeGraph({
 
       const classes = [
         isFemale ? "female" : "male",
-        node.data.isFamilyHead ? "family-head" : "",
+        node.data.isTreeRoot ? "tree-root" : "",
       ]
         .filter(Boolean)
         .join(" ");
@@ -961,7 +960,7 @@ export function FamilyTreeGraph({
             },
 
             {
-              selector: "node.family-head",
+              selector: "node.tree-root",
               style: {
                 width: HEAD_NODE_WIDTH,
                 height: HEAD_NODE_HEIGHT,
@@ -1040,7 +1039,9 @@ export function FamilyTreeGraph({
             fit: false,
           },
 
-          wheelSensitivity: 0.18,
+          // Admin family graphs are typically broader, so give the mouse
+          // wheel a stronger response. Keep the existing User sensitivity.
+          wheelSensitivity,
           minZoom: 0.15,
           maxZoom: 2.5,
         } as never) as unknown as CyInstance;
@@ -1095,7 +1096,7 @@ export function FamilyTreeGraph({
 
       setReady(false);
     };
-  }, [graphElements, nodes, onSelect]);
+  }, [graphElements, nodes, onSelect, wheelSensitivity]);
 
   // Highlight selected person.
   useEffect(() => {
@@ -1145,7 +1146,7 @@ export function FamilyTreeGraph({
             fullscreen ? "h-[calc(100vh-8rem)]" : "h-[560px] sm:h-[680px]"
           }`}
           role="img"
-          aria-label="Interactive family tree arranged by generations. The selected family head is the root. Ancestors above the head are hidden. Spouses appear beside their partners, descendants are arranged beneath their parents, and the head's siblings appear as separate branches."
+          aria-label="Interactive family tree arranged by generations. The configured family head is highlighted. Recorded ancestors appear above their descendants. Spouses appear beside their partners, and sibling branches remain within the authorized family scope."
         />
 
         {!ready && (

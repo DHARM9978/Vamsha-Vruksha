@@ -111,9 +111,18 @@ interface SiblingBranch {
   children: FamilyChild[];
 }
 
+interface BloodlineRootBranch {
+  person: BackendPerson;
+  spouse?: FamilySpouse | null;
+  spouses?: FamilySpouse[];
+  spousePersonId?: number | null;
+  children: FamilyChild[];
+}
+
 interface FamilyDetailsResponse {
   family: {
     familyId: number;
+    headPersonId?: number | null;
     referenceId: number | string | null;
     familyName: string;
     nativePlace: string | null;
@@ -136,6 +145,7 @@ interface FamilyDetailsResponse {
 
   children: FamilyChild[];
   siblingBranches?: SiblingBranch[];
+  bloodlineRoots?: BloodlineRootBranch[];
   members: BackendPerson[];
 
   meta: {
@@ -408,7 +418,7 @@ function getSiblingSpouses(
 /**
  * Flatten the hierarchy for the table view.
  *
- * The family head and the head's siblings are all depth 0.
+ * The tree starting person and their siblings are all depth 0.
  * Descendants are indented by one level per generation.
  * Spouses are shown in spouse columns, not as separate bloodline rows.
  */
@@ -470,8 +480,24 @@ function flattenBloodline(
     }
   }
 
-  // Main line: the head first, followed by all descendants.
+  // Ordinary Users receive a complete authorized bloodline forest. Its
+  // roots are the highest ancestors in scope, so table rows include people
+  // from generations before the linked account person as well.
+  if (details.bloodlineRoots?.length) {
+    for (const branch of details.bloodlineRoots) {
+      visit(
+        branch.person,
+        branch.spouses ?? (branch.spouse ? [branch.spouse] : []),
+        branch.children ?? [],
+        0,
+        Number(branch.person.personId) === Number(details.family.headPersonId),
+        false,
+      );
+    }
+    return rows;
+  }
 
+  // Admin/legacy hierarchy: the canonical family head first, followed by descendants.
   if (details.headPerson) {
     visit(
       details.headPerson,
@@ -483,7 +509,7 @@ function flattenBloodline(
     );
   }
 
-  // Sibling branches start at the same level as the family head.
+  // Sibling branches start at the same level as the tree starting person.
 
   for (const branch of details.siblingBranches ?? []) {
     visit(
@@ -556,13 +582,30 @@ function flattenAllFamilyDetails(
     }
   }
 
+  if (details.bloodlineRoots?.length) {
+    for (const branch of details.bloodlineRoots) {
+      const isCanonicalHead =
+        Number(branch.person.personId) === Number(details.family.headPersonId);
+      visit(
+        branch.person,
+        branch.spouses ?? (branch.spouse ? [branch.spouse] : []),
+        branch.children ?? [],
+        0,
+        isCanonicalHead ? "Canonical family head" : "Authorized ancestral branch",
+        isCanonicalHead,
+        false,
+      );
+    }
+    return rows;
+  }
+
   if (details.headPerson) {
     visit(
       details.headPerson,
       getHeadSpouses(details),
       details.children ?? [],
       0,
-      "Family head",
+      "Tree starting person",
       true,
     );
   }
@@ -573,7 +616,7 @@ function flattenAllFamilyDetails(
       getSiblingSpouses(branch, memberMap),
       branch.children ?? [],
       0,
-      "Sibling of family head",
+      "Sibling of starting person",
       false,
       true,
     );
@@ -1509,7 +1552,7 @@ export function FamilyDetailsPage() {
 
                 <div className="mt-5 grid max-w-2xl gap-4">
                   <PersonSummary
-                    label="Family head"
+                    label="Tree starting person"
                     person={head}
                     tone="head"
                   />
@@ -1697,7 +1740,7 @@ export function FamilyDetailsPage() {
           )}
 
           <p className="print:hidden text-xs text-muted-foreground">
-            The family head and the head's brothers and sisters are shown
+            The starting person and their brothers and sisters are shown
             at the same root level. Each person's spouse is displayed
             underneath, and children, grandchildren, and later
             generations are nested beneath their parents. All Family Details
@@ -2091,7 +2134,7 @@ function AllFamilyDetailsTable({
       <EmptyState
         icon={Users}
         title="No family details found"
-        description="No family head, spouses, siblings, or descendants were returned."
+        description="No starting person, spouses, siblings, or descendants were returned."
       />
     );
   }
@@ -2125,8 +2168,8 @@ function AllFamilyDetailsTable({
                   >
                     {displayName(row.person)}
                   </button>
-                  {row.isHead && <span className="text-[10px] font-semibold uppercase text-[#B58B45]">Head</span>}
-                  {row.isSibling && <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-sky-700">Head's sibling</span>}
+                  {row.isHead && <span className="text-[10px] font-semibold uppercase text-[#B58B45]">Root</span>}
+                  {row.isSibling && <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-sky-700">Root's sibling</span>}
                   {row.kind === "spouse" && <Heart className="size-3 text-rose-400" aria-label="Spouse" />}
                 </div>
               </td>
@@ -2159,7 +2202,7 @@ function HierarchyTable({
       <EmptyState
         icon={Users}
         title="No family hierarchy found"
-        description="The backend did not return a family head, siblings, or descendants."
+        description="The backend did not return an authorized starting person, siblings, or descendants."
       />
     );
   }
@@ -2255,13 +2298,13 @@ function HierarchyTable({
 
                   {row.isHead && (
                     <span className="shrink-0 text-[10px] font-semibold uppercase text-[#B58B45]">
-                      Head
+                      Root
                     </span>
                   )}
 
                   {row.isSibling && (
                     <span className="shrink-0 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-sky-700">
-                      Head's sibling
+                      Root's sibling
                     </span>
                   )}
                 </div>
@@ -2337,12 +2380,59 @@ function HierarchyTree({
   onOpenPerson: (personId: number | string) => void;
   onOpenSpouseFamily: (spouse: FamilySpouse) => void;
 }) {
+  if (details.bloodlineRoots?.length) {
+    const bloodlineMemberMap = new Map<number, BackendPerson>();
+    for (const member of details.members ?? []) {
+      bloodlineMemberMap.set(Number(member.personId), member);
+    }
+    if (details.headPerson) {
+      bloodlineMemberMap.set(Number(details.headPerson.personId), details.headPerson);
+    }
+    for (const branch of details.bloodlineRoots) {
+      bloodlineMemberMap.set(Number(branch.person.personId), branch.person);
+    }
+
+    return (
+      <div className="vv-scroll overflow-x-auto py-3">
+        <div className="min-w-max space-y-8">
+          <section>
+            <p className="mb-3 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              Complete authorized bloodline — ancestors and descendants
+            </p>
+            <div className="space-y-8">
+              {details.bloodlineRoots.map((branch) => (
+                <section
+                  key={branch.person.personId}
+                  className="border-b border-border/70 pb-6 last:border-b-0"
+                >
+                  <FamilyPersonNode
+                    person={branch.person}
+                    spouses={branch.spouses ?? (branch.spouse ? [branch.spouse] : [])}
+                    children={branch.children ?? []}
+                    memberMap={bloodlineMemberMap}
+                    currentFamilyId={currentFamilyId}
+                    onOpenPerson={onOpenPerson}
+                    onOpenSpouseFamily={onOpenSpouseFamily}
+                    isHead={Number(branch.person.personId) === Number(details.family.headPersonId)}
+                  />
+                </section>
+              ))}
+            </div>
+          </section>
+          <p className="border-t border-border pt-3 text-xs text-muted-foreground">
+            This view includes the highest recorded ancestors within your authorized bloodline, their descendants, and directly connected spouses. Separate spouse-family branches are not expanded.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!details.headPerson) {
     return (
       <EmptyState
         icon={Users}
-        title="No family head found"
-        description="The backend did not return a family head for this family."
+        title="No starting person found"
+        description="The backend did not return an authorized starting person for this family."
       />
     );
   }
@@ -2383,12 +2473,12 @@ function HierarchyTree({
 
         <section className="border-t border-border pt-6">
           <p className="mb-3 text-xs font-bold uppercase tracking-wider text-muted-foreground">
-            Brothers and sisters of the family head
+            Brothers and sisters of the starting person
           </p>
 
           {siblingBranches.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No sibling relationships are linked to the family head.
+              No sibling relationships are linked to the starting person.
             </p>
           ) : (
             <div className="space-y-7">
@@ -2410,7 +2500,7 @@ function HierarchyTree({
         </section>
 
         <p className="border-t border-border pt-3 text-xs text-muted-foreground">
-          The family head and the head's siblings are shown at the same root level.
+          The starting person and their siblings are shown at the same root level.
           Spouses appear directly below their respective person, and descendants
           are nested one level deeper for each generation.
         </p>
@@ -2456,7 +2546,7 @@ function FamilyPersonNode({
 
           {isSibling && (
             <span className="rounded-full bg-sky-50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-sky-700">
-              Same generation as head
+              Same generation as starting person
             </span>
           )}
         </div>
