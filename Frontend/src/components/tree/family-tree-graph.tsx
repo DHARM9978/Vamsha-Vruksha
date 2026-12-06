@@ -1061,6 +1061,10 @@ export function FamilyTreeGraph({
 
           if (selectedNode) {
             onSelect?.(selectedNode.data);
+            // The selected-person explorer is rendered by TreePage outside
+            // this graph. Leave fullscreen after selection so that panel is
+            // visible instead of being covered by the fixed graph overlay.
+            setFullscreen(false);
           }
         });
 

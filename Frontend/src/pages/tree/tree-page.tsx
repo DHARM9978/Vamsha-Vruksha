@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   GitBranch,
@@ -6,9 +6,6 @@ import {
   Users,
   Network,
   RefreshCw,
-  UserRound,
-  Heart,
-  UserRoundCheck,
 } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
@@ -29,6 +26,7 @@ import {
 
 import { api, type ApiResponse } from "@/lib/api-client";
 import { fetchAllFamilies } from "@/lib/family-api";
+import { PersonRelationshipExplorer } from "@/components/tree/person-relationship-explorer";
 
 interface BackendFamily {
   familyId: number;
@@ -48,6 +46,12 @@ interface TreeEdge {
   data: FamilyTreeEdgeData;
 }
 
+function formatDate(value: string | null): string {
+  if (!value) return "Not available";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Not available" : date.toLocaleDateString();
+}
+
 interface FamilyTreeResponse {
   family: {
     Family_Id: number;
@@ -58,6 +62,13 @@ interface FamilyTreeResponse {
   };
 
   headPerson: {
+    personId: number;
+    fullName: string;
+    gender: string;
+    dob: string | null;
+  } | null;
+
+  focusPerson?: {
     personId: number;
     fullName: string;
     gender: string;
@@ -75,195 +86,10 @@ interface FamilyTreeResponse {
     maxDepth: number;
     traversalScope?: "family" | "authorized_bloodline";
     rootPersonId?: number;
+    canonicalFamilyHeadPersonId?: number | null;
+    focusPersonId?: number;
     truncated: boolean;
   };
-}
-
-interface RelatedPeople {
-  father: FamilyTreeNodeData[];
-  mother: FamilyTreeNodeData[];
-  spouses: FamilyTreeNodeData[];
-}
-
-const EMPTY_RELATIONS: RelatedPeople = {
-  father: [],
-  mother: [],
-  spouses: [],
-};
-
-function addUnique(
-  people: FamilyTreeNodeData[],
-  person: FamilyTreeNodeData,
-) {
-  if (!people.some((item) => item.id === person.id)) {
-    people.push(person);
-  }
-}
-
-/**
- * Determines the selected person's father, mother, and spouse
- * from the relationship edges returned by the backend.
- *
- * Father/Mother:
- *   Selected person -> related parent.
- *
- * Son/Daughter:
- *   Related parent -> selected person.
- *
- * Marriage:
- *   Either edge direction identifies the spouse.
- */
-function getRelatedPeople(
-  selectedPerson: FamilyTreeNodeData,
-  nodes: TreeNode[],
-  edges: TreeEdge[],
-): RelatedPeople {
-  const result: RelatedPeople = {
-    father: [],
-    mother: [],
-    spouses: [],
-  };
-
-  const peopleById = new Map(
-    nodes.map((node) => [node.data.id, node.data]),
-  );
-
-  for (const edge of edges) {
-    const { source, target, relationType, isMarriage, parentId, childId } = edge.data;
-    const relation = relationType.trim().toLowerCase().replace(/[_\s]+/g, "-");
-
-    if (
-      isMarriage ||
-      relation === "husband-wife" ||
-      relation === "wife-husband"
-    ) {
-      const spouseId = source === selectedPerson.id
-        ? target
-        : target === selectedPerson.id
-          ? source
-          : null;
-      const spouse = spouseId ? peopleById.get(spouseId) : undefined;
-      if (spouse) addUnique(result.spouses, spouse);
-      continue;
-    }
-
-    // Prefer the explicit direction supplied by the backend.
-    let resolvedParentId = parentId;
-    let resolvedChildId = childId;
-
-    // Compatibility fallback for responses without parentId/childId.
-    if (!resolvedParentId || !resolvedChildId) {
-      if (relation === "father" || relation === "mother") {
-        resolvedParentId = source;
-        resolvedChildId = target;
-      } else if (relation === "son" || relation === "daughter") {
-        resolvedParentId = target;
-        resolvedChildId = source;
-      }
-    }
-
-    if (resolvedChildId !== selectedPerson.id || !resolvedParentId) {
-      continue;
-    }
-
-    const parent = peopleById.get(resolvedParentId);
-    if (!parent) continue;
-
-    const gender = parent.gender.trim().toLowerCase();
-    if (gender === "male") {
-      addUnique(result.father, parent);
-    } else if (gender === "female") {
-      addUnique(result.mother, parent);
-    }
-  }
-
-  return result;
-}
-
-function formatDate(value: string | null): string {
-  if (!value) {
-    return "Not available";
-  }
-
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime())
-    ? "Not available"
-    : date.toLocaleDateString();
-}
-
-interface RelatedPersonGroupProps {
-  title: string;
-  icon: React.ReactNode;
-  people: FamilyTreeNodeData[];
-  onSelect: (person: FamilyTreeNodeData) => void;
-}
-
-function RelatedPersonGroup({
-  title,
-  icon,
-  people,
-  onSelect,
-}: RelatedPersonGroupProps) {
-  return (
-    <div className="rounded-xl border border-border bg-background p-4">
-      <div className="mb-3 flex items-center gap-2">
-        <span className="text-primary">{icon}</span>
-        <h3 className="text-sm font-semibold text-foreground">
-          {title}
-        </h3>
-      </div>
-
-      {people.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          No linked record available
-        </p>
-      ) : (
-        <div className="space-y-3">
-          {people.map((person) => (
-            <button
-              key={person.id}
-              type="button"
-              onClick={() => onSelect(person)}
-              className="w-full rounded-lg border border-border/70 bg-card p-3 text-left transition hover:border-primary/50 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-foreground">
-                    {person.fullName}
-                  </p>
-
-                  <p className="mt-1 text-xs capitalize text-muted-foreground">
-                    {person.gender || "Gender not available"}
-                  </p>
-                </div>
-
-                <UserRound
-                  className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-              </div>
-
-              <div className="mt-3 space-y-1 text-xs text-muted-foreground">
-                <p>
-                  Date of birth: {formatDate(person.dob)}
-                </p>
-
-                <p className="break-words">
-                  Native place:{" "}
-                  {person.originalNative || "Not available"}
-                </p>
-              </div>
-
-              <p className="mt-2 text-[11px] font-medium text-primary">
-                Select person in tree
-              </p>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function TreePage() {
@@ -274,6 +100,7 @@ export function TreePage() {
 
   const [selectedPerson, setSelectedPerson] =
     useState<FamilyTreeNodeData | null>(null);
+  const selectedPersonDetailsRef = useRef<HTMLDivElement | null>(null);
 
   const [familiesLoading, setFamiliesLoading] = useState(true);
   const [treeLoading, setTreeLoading] = useState(false);
@@ -394,30 +221,74 @@ export function TreePage() {
     [],
   );
 
+  // When a person is selected from the graph, bring the explorer panel into
+  // view. This is especially important after the graph exits fullscreen.
+  useEffect(() => {
+    if (!selectedPerson) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      selectedPersonDetailsRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [selectedPerson?.personId]);
+
   // Match the backend-selected tree starting person to its graph node ID.
   const rootId = useMemo(() => {
-    if (!tree?.headPerson) {
-      return undefined;
-    }
+    const startingPersonId =
+      tree?.focusPerson?.personId ??
+      tree?.meta.focusPersonId ??
+      tree?.headPerson?.personId;
+
+    if (!startingPersonId || !tree) return undefined;
 
     return tree.nodes.find(
-      (node) =>
-        node.data.personId === tree.headPerson?.personId,
+      (node) => node.data.personId === startingPersonId,
     )?.data.id;
   }, [tree]);
 
-  // Show relationships for the currently selected person.
-  const selectedRelations = useMemo(() => {
-    if (!selectedPerson || !tree) {
-      return EMPTY_RELATIONS;
+  const canonicalFamilyHeadName = useMemo(() => {
+    const canonicalHeadId = tree?.meta.canonicalFamilyHeadPersonId;
+    if (!tree || !canonicalHeadId) return "Not configured";
+    return tree.nodes.find(
+      (node) => node.data.personId === canonicalHeadId,
+    )?.data.fullName ?? "Not present in this tree view";
+  }, [tree]);
+
+  // Re-query the existing graph endpoint with a selected person as its focus.
+  // The backend still enforces the caller's family/bloodline authorization.
+  const focusTreeOnPerson = useCallback(async (personId: number) => {
+    if (!selectedFamilyId) {
+      throw new Error("Select a family before focusing the tree.");
     }
 
-    return getRelatedPeople(
-      selectedPerson,
-      tree.nodes,
-      tree.edges,
+    const response = await api.get<ApiResponse<FamilyTreeResponse>>(
+      `/families/${encodeURIComponent(selectedFamilyId)}/tree?focusPersonId=${encodeURIComponent(String(personId))}&maxDepth=10&maxNodes=2000`,
     );
-  }, [selectedPerson, tree]);
+
+    if (
+      !response.success ||
+      !response.data ||
+      !Array.isArray(response.data.nodes) ||
+      !Array.isArray(response.data.edges)
+    ) {
+      throw new Error(response.message || "The focused family tree response is incomplete.");
+    }
+
+    const focusedNode = response.data.nodes.find(
+      (node) => node.data.personId === personId,
+    );
+
+    if (!focusedNode) {
+      throw new Error("The selected person was not included in the focused tree response.");
+    }
+
+    setTree(response.data);
+    setSelectedPerson(focusedNode.data);
+  }, [selectedFamilyId]);
 
   const handleRefresh = () => {
     if (selectedFamilyId) {
@@ -648,11 +519,11 @@ export function TreePage() {
                   </p>
 
                   <p className="mt-1 truncate text-sm font-semibold">
-                    {tree.headPerson?.fullName ?? "Not available"}
+                    {tree.focusPerson?.fullName ?? tree.headPerson?.fullName ?? "Not available"}
                   </p>
 
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {tree.headPerson?.gender ?? ""}
+                    Canonical family head: {canonicalFamilyHeadName}
                   </p>
                 </CardContent>
               </Card>
@@ -712,7 +583,10 @@ export function TreePage() {
 
             {/* Selected person details */}
             {selectedPerson && (
-              <>
+              <div
+                ref={selectedPersonDetailsRef}
+                className="scroll-mt-6 space-y-4"
+              >
                 <Card className="shadow-soft">
                   <CardHeader className="pb-2">
                     <CardTitle className="text-base">
@@ -764,46 +638,13 @@ export function TreePage() {
                   </CardContent>
                 </Card>
 
-                {/* Parents and spouse details */}
-                <Card className="shadow-soft">
-                  <CardHeader className="pb-3">
-                    <CardTitle className="text-base">
-                      Parents and spouse
-                    </CardTitle>
-
-                    <p className="text-sm text-muted-foreground">
-                      Relationship records linked to{" "}
-                      {selectedPerson.fullName}.
-                      Select a person to focus on them in the tree.
-                    </p>
-                  </CardHeader>
-
-                  <CardContent>
-                    <div className="grid gap-4 md:grid-cols-3">
-                      <RelatedPersonGroup
-                        title="Father"
-                        icon={<UserRound className="size-4" />}
-                        people={selectedRelations.father}
-                        onSelect={handlePersonSelect}
-                      />
-
-                      <RelatedPersonGroup
-                        title="Mother"
-                        icon={<UserRound className="size-4" />}
-                        people={selectedRelations.mother}
-                        onSelect={handlePersonSelect}
-                      />
-
-                      <RelatedPersonGroup
-                        title="Spouse"
-                        icon={<Heart className="size-4" />}
-                        people={selectedRelations.spouses}
-                        onSelect={handlePersonSelect}
-                      />
-                    </div>
-                  </CardContent>
-                </Card>
-              </>
+                <PersonRelationshipExplorer
+                  familyId={Number(selectedFamilyId)}
+                  person={selectedPerson}
+                  onSelectPerson={handlePersonSelect}
+                  onFocusTree={focusTreeOnPerson}
+                />
+              </div>
             )}
           </>
         ) : null}
