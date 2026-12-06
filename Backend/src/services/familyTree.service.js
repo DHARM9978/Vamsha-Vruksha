@@ -253,6 +253,7 @@ const makeEdge = (row, kind, parentChild = null) => ({
 const getEmptyTree = (family, maxDepth, familyMembers = 0, truncated = false) => ({
   family,
   headPerson: null,
+  focusPerson: null,
   nodes: [],
   edges: [],
   meta: {
@@ -262,6 +263,10 @@ const getEmptyTree = (family, maxDepth, familyMembers = 0, truncated = false) =>
     connectedMembers: 0,
     spouseCount: 0,
     maxDepth,
+    canonicalFamilyHeadPersonId: family.Head_Person_Id == null
+      ? null
+      : Number(family.Head_Person_Id),
+    focusPersonId: null,
     truncated,
   },
 });
@@ -608,6 +613,13 @@ async function getFamilyTree(familyId, options = {}) {
     nodes,
     edges,
 
+    focusPerson: {
+      personId: headId,
+      fullName: personName(head),
+      gender: head.Gender || "",
+      dob: head.DOB || null,
+    },
+
     meta: {
       totalNodes: nodes.length,
       totalEdges: edges.length,
@@ -617,6 +629,10 @@ async function getFamilyTree(familyId, options = {}) {
       maxDepth,
       traversalScope: access.isGlobal ? "family" : "authorized_bloodline",
       rootPersonId: headId,
+      canonicalFamilyHeadPersonId: family.Head_Person_Id == null
+        ? null
+        : Number(family.Head_Person_Id),
+      focusPersonId: headId,
       truncated,
     },
   };

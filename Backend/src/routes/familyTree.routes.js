@@ -8,6 +8,8 @@ const authenticate = require("../middleware/auth.middleware");
 
 const {
   loadFamilyAccess,
+  requireFamilyIdAccess,
+  requireBloodlinePersonIdAccess,
 } = require("../middleware/familyAccess.middleware");
 
 // ======================================================
@@ -36,6 +38,33 @@ router.get(
   "/families/:familyId/tree",
   loadFamilyAccess,
   familyTreeController.getFamilyTree
+);
+
+// Directional/person-specific read APIs. The root person must belong to the
+// selected family and to the caller's bloodline scope. A User cannot use a
+// spouse-side person as the starting point of an ancestry or descendants API.
+router.get(
+  "/families/:familyId/persons/:personId/ancestors",
+  loadFamilyAccess,
+  requireFamilyIdAccess,
+  requireBloodlinePersonIdAccess,
+  familyTreeController.getPersonAncestors
+);
+
+router.get(
+  "/families/:familyId/persons/:personId/descendants",
+  loadFamilyAccess,
+  requireFamilyIdAccess,
+  requireBloodlinePersonIdAccess,
+  familyTreeController.getPersonDescendants
+);
+
+router.get(
+  "/families/:familyId/persons/:personId/relationships",
+  loadFamilyAccess,
+  requireFamilyIdAccess,
+  requireBloodlinePersonIdAccess,
+  familyTreeController.getPersonRelationships
 );
 
 module.exports = router;

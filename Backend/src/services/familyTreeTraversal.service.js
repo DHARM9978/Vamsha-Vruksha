@@ -355,6 +355,114 @@ const traverseBloodline = (
   };
 };
 
+
+/**
+ * Traverse only ancestors of a selected person (parents, grandparents, ...).
+ * The selected person is generation 0; each parent generation moves upward.
+ * Siblings and spouses are intentionally excluded from this traversal.
+ */
+const traverseAncestors = (
+  index,
+  { rootPersonId, maxDepth = 10, maxNodes = 2000, allowedPersonIds = null } = {}
+) => traverseDirectionalBloodline(index, {
+  rootPersonId,
+  direction: "parents",
+  maxDepth,
+  maxNodes,
+  allowedPersonIds,
+});
+
+/**
+ * Traverse only descendants of a selected person (children, grandchildren, ...).
+ * The selected person is generation 0; each child generation moves downward.
+ * Siblings and spouses are intentionally excluded from this traversal.
+ */
+const traverseDescendants = (
+  index,
+  { rootPersonId, maxDepth = 10, maxNodes = 2000, allowedPersonIds = null } = {}
+) => traverseDirectionalBloodline(index, {
+  rootPersonId,
+  direction: "children",
+  maxDepth,
+  maxNodes,
+  allowedPersonIds,
+});
+
+const traverseDirectionalBloodline = (
+  index,
+  { rootPersonId, direction, maxDepth, maxNodes, allowedPersonIds }
+) => {
+  const rootId = positiveIdOrNull(rootPersonId);
+  if (!rootId) throw new TypeError("rootPersonId must be a positive integer");
+  if (!["parents", "children"].includes(direction)) {
+    throw new TypeError("direction must be parents or children");
+  }
+  if (!Number.isSafeInteger(maxDepth) || maxDepth < 0) {
+    throw new TypeError("maxDepth must be a non-negative integer");
+  }
+  if (!Number.isSafeInteger(maxNodes) || maxNodes < 1) {
+    throw new TypeError("maxNodes must be a positive integer");
+  }
+
+  const allowed = allowedPersonIds == null
+    ? null
+    : allowedPersonIds instanceof Set
+      ? allowedPersonIds
+      : new Set(allowedPersonIds);
+
+  if (allowed && !allowed.has(rootId)) {
+    throw new RangeError("rootPersonId is outside the allowed person scope");
+  }
+
+  const personIds = [rootId];
+  const includedPersonIds = new Set(personIds);
+  const generationByPersonId = new Map([[rootId, 0]]);
+  const queue = [{ personId: rootId, generation: 0 }];
+  let cursor = 0;
+  let truncated = false;
+
+  while (cursor < queue.length) {
+    const current = queue[cursor++];
+    const neighbors = getRelationshipIds(index, direction, current.personId);
+
+    for (const neighborId of neighbors) {
+      if (allowed && !allowed.has(neighborId)) continue;
+      if (includedPersonIds.has(neighborId)) continue;
+
+      const nextGeneration = current.generation + 1;
+      if (nextGeneration > maxDepth) {
+        truncated = true;
+        continue;
+      }
+
+      if (includedPersonIds.size >= maxNodes) {
+        truncated = true;
+        continue;
+      }
+
+      includedPersonIds.add(neighborId);
+      personIds.push(neighborId);
+      generationByPersonId.set(neighborId, nextGeneration);
+      queue.push({ personId: neighborId, generation: nextGeneration });
+    }
+  }
+
+  return {
+    rootPersonId: rootId,
+    direction,
+    personIds,
+    includedPersonIds,
+    generationByPersonId,
+    parentChildEdges: getRelationshipEdges(
+      index,
+      RELATION_KINDS.PARENT_CHILD,
+      includedPersonIds
+    ),
+    truncated,
+    deepestGeneration: Math.max(...generationByPersonId.values()),
+  };
+};
+
 const createRootError = (message, statusCode, code) => {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -507,5 +615,7 @@ module.exports = {
   selectAuthorizedBloodline,
   getBloodlineRootIds,
   traverseBloodline,
+  traverseAncestors,
+  traverseDescendants,
   resolveFamilyTreeRoot,
 };

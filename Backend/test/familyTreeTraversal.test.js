@@ -12,13 +12,32 @@ const {
   selectAuthorizedBloodline,
   getBloodlineRootIds,
   traverseBloodline,
+  traverseAncestors,
+  traverseDescendants,
 } = require("../src/services/familyTreeTraversal.service");
+
+const { getImmediateRelationshipGroup } = require("../src/services/familyTreeRelationshipGrouping");
 
 const relation = (id, personId, relatedPersonId, relationType) => ({
   Relation_Id: id,
   Person_Id: personId,
   Related_Person_Id: relatedPersonId,
   Relation_Type: relationType,
+});
+
+test("groups immediate relationships using the related person's role", () => {
+  // The relation label is from the requested person's perspective.
+  // If I am someone's father, that related person is my child.
+  assert.equal(getImmediateRelationshipGroup("Father"), "children");
+  assert.equal(getImmediateRelationshipGroup("Mother"), "children");
+  // If I am someone's son/daughter, that related person is my parent.
+  assert.equal(getImmediateRelationshipGroup("Son"), "parents");
+  assert.equal(getImmediateRelationshipGroup("Daughter"), "parents");
+  assert.equal(getImmediateRelationshipGroup("Brother"), "siblings");
+  assert.equal(getImmediateRelationshipGroup("Sister"), "siblings");
+  assert.equal(getImmediateRelationshipGroup("Husband-Wife"), "spouses");
+  assert.equal(getImmediateRelationshipGroup("Wife-Husband"), "spouses");
+  assert.equal(getImmediateRelationshipGroup("Unknown-Relation"), "other");
 });
 
 test("normalizes parent and reverse child labels into one direction", () => {
@@ -395,4 +414,111 @@ test("normal User family picker excludes spouse-side relative families", () => {
 test("Admin family picker remains unrestricted", () => {
   const { selectFamilyPickerIds } = require("../src/services/familyPickerScope.service");
   assert.equal(selectFamilyPickerIds({ isGlobal: true }), null);
+});
+
+
+test("ancestor API traversal returns parents and earlier generations only", () => {
+  const index = createRelationshipIndex();
+  addRelationshipsToIndex(index, [
+    relation(1, 1, 2, "Father"),
+    relation(2, 3, 2, "Mother"),
+    relation(3, 4, 1, "Father"),
+    relation(4, 5, 3, "Mother"),
+    relation(5, 2, 6, "Brother"),
+    relation(6, 2, 7, "Husband-Wife"),
+  ]);
+
+  const result = traverseAncestors(index, {
+    rootPersonId: 2,
+    maxDepth: 2,
+    maxNodes: 20,
+    allowedPersonIds: new Set([1, 2, 3, 4, 5, 6, 7]),
+  });
+
+  assert.deepEqual(result.personIds, [2, 1, 3, 4, 5]);
+  assert.equal(result.generationByPersonId.get(1), 1);
+  assert.equal(result.generationByPersonId.get(3), 1);
+  assert.equal(result.generationByPersonId.get(4), 2);
+  assert.equal(result.generationByPersonId.get(5), 2);
+  assert.equal(result.includedPersonIds.has(6), false);
+  assert.equal(result.includedPersonIds.has(7), false);
+});
+
+test("descendant API traversal returns children and grandchildren only", () => {
+  const index = createRelationshipIndex();
+  addRelationshipsToIndex(index, [
+    relation(1, 1, 2, "Father"),
+    relation(2, 1, 3, "Mother"),
+    relation(3, 2, 4, "Father"),
+    relation(4, 3, 5, "Mother"),
+    relation(5, 6, 1, "Father"),
+    relation(6, 1, 7, "Brother"),
+  ]);
+
+  const result = traverseDescendants(index, {
+    rootPersonId: 1,
+    maxDepth: 2,
+    maxNodes: 20,
+    allowedPersonIds: new Set([1, 2, 3, 4, 5, 6, 7]),
+  });
+
+  assert.deepEqual(result.personIds, [1, 2, 3, 4, 5]);
+  assert.equal(result.generationByPersonId.get(2), 1);
+  assert.equal(result.generationByPersonId.get(3), 1);
+  assert.equal(result.generationByPersonId.get(4), 2);
+  assert.equal(result.generationByPersonId.get(5), 2);
+  assert.equal(result.includedPersonIds.has(6), false);
+  assert.equal(result.includedPersonIds.has(7), false);
+});
+
+test("directional traversal respects authorization and prevents cycles", () => {
+  const index = createRelationshipIndex();
+  addRelationshipsToIndex(index, [
+    relation(1, 1, 2, "Father"),
+    relation(2, 2, 3, "Father"),
+    relation(3, 3, 1, "Father"),
+  ]);
+
+  const ancestors = traverseAncestors(index, {
+    rootPersonId: 3,
+    maxDepth: 10,
+    maxNodes: 10,
+    allowedPersonIds: new Set([1, 2, 3]),
+  });
+
+  assert.deepEqual(ancestors.personIds, [3, 2, 1]);
+  assert.equal(new Set(ancestors.personIds).size, ancestors.personIds.length);
+
+  assert.throws(
+    () => traverseDescendants(index, {
+      rootPersonId: 3,
+      allowedPersonIds: new Set([1, 2]),
+    }),
+    /outside the allowed person scope/
+  );
+});
+
+test("directional traversal reports depth and node truncation", () => {
+  const index = createRelationshipIndex();
+  addRelationshipsToIndex(index, [
+    relation(1, 1, 2, "Father"),
+    relation(2, 1, 3, "Father"),
+    relation(3, 2, 4, "Father"),
+  ]);
+
+  const depthLimited = traverseDescendants(index, {
+    rootPersonId: 1,
+    maxDepth: 0,
+    maxNodes: 10,
+  });
+  assert.deepEqual(depthLimited.personIds, [1]);
+  assert.equal(depthLimited.truncated, true);
+
+  const nodeLimited = traverseDescendants(index, {
+    rootPersonId: 1,
+    maxDepth: 10,
+    maxNodes: 2,
+  });
+  assert.equal(nodeLimited.personIds.length, 2);
+  assert.equal(nodeLimited.truncated, true);
 });
