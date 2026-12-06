@@ -13,6 +13,12 @@ const {
 const {
   validateFamilyPayload,
 } = require("../validators/family.validator");
+const {
+  validateFamilyHeadAssignment,
+} = require("../validators/familyHeadAssignment.validator");
+const {
+  validateFamilyDeletion,
+} = require("../validators/familyDeletion.validator");
 
 const router = express.Router();
 
@@ -65,10 +71,19 @@ router.put(
   familyController.updateFamily
 );
 
+// PATCH /api/families/:familyId/head — Admin-only canonical head reassignment.
+router.patch(
+  "/:familyId/head",
+  authorizeRoles("Admin"),
+  validateFamilyHeadAssignment,
+  familyController.assignFamilyHead
+);
+
 // DELETE /api/families/:familyId
 router.delete(
   "/:familyId",
   authorizeRoles("Admin"),
+  validateFamilyDeletion,
   familyController.deleteFamily
 );
 

@@ -14,6 +14,9 @@ const {
 const {
   validatePersonPayload,
 } = require("../validators/person.validator");
+const {
+  validatePersonDeletion,
+} = require("../validators/personDeletion.validator");
 const { validateGenderCorrection } = require("../validators/relation.validator");
 
 const router = express.Router();
@@ -81,6 +84,7 @@ router.patch(
 router.delete(
   "/persons/:personId",
   authorizeRoles("Admin"),
+  validatePersonDeletion,
   personController.deletePerson
 );
 

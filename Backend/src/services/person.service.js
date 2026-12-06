@@ -845,23 +845,112 @@ const updatePerson = async (
 };
 
 // ==========================================
-// 5. DELETE PERSON
+// 5. DELETE PERSON — ADMIN ONLY, FULLY AUDITED
 // ==========================================
 
-const deletePerson = async (personId) => {
-  const id = parsePositiveId(
-    personId,
-    "personId"
-  );
+const validatePersonDeletionReason = (reason) => {
+  if (typeof reason !== "string") {
+    throw createError("A person-deletion reason is required");
+  }
+
+  const normalized = reason.trim();
+  if (normalized.length < 5 || normalized.length > 500) {
+    throw createError(
+      "Person-deletion reason must be between 5 and 500 characters"
+    );
+  }
+
+  return normalized;
+};
+
+const validatePersonDeletionActor = (actor = {}) => {
+  const actorUserId = parsePositiveId(actor.userId, "actorUserId");
+  if (actor.role !== "Admin") {
+    throw createError("Only an Admin can delete a person", 403);
+  }
+
+  return { actorUserId, actorRole: actor.role };
+};
+
+const groupDeletionRelationshipRows = (rows) => {
+  const groups = new Map();
+
+  for (const row of rows) {
+    const personId = Number(row.Person_Id);
+    const relatedPersonId = Number(row.Related_Person_Id);
+    const key = [personId, relatedPersonId].sort((a, b) => a - b).join(":");
+
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({
+      relationId: Number(row.Relation_Id),
+      personId,
+      relatedPersonId,
+      relationType: row.Relation_Type,
+      createdAt: row.Created_At ?? null,
+    });
+  }
+
+  return [...groups.values()];
+};
+
+const deletePerson = async (personId, input = {}, actor = {}) => {
+  const id = parsePositiveId(personId, "personId");
+  const reason = validatePersonDeletionReason(input?.reason);
+  const { actorUserId, actorRole } = validatePersonDeletionActor(actor);
 
   const connection = await db.getConnection();
 
   try {
     await connection.beginTransaction();
 
-    // Lock person record.
-    const [people] = await connection.execute(
+    // First read the family identifier without a row lock. Lock order is
+    // family -> person, matching assignFamilyHead and avoiding a head-change
+    // race while the deletion is being evaluated.
+    const [preliminaryRows] = await connection.execute(
       `SELECT Person_Id, Family_Id
+       FROM person
+       WHERE Person_Id = ?
+       LIMIT 1`,
+      [id]
+    );
+
+    if (preliminaryRows.length === 0) {
+      throw createError("Person not found", 404);
+    }
+
+    const initialFamilyId = preliminaryRows[0].Family_Id == null
+      ? null
+      : Number(preliminaryRows[0].Family_Id);
+
+    let familyRow = null;
+    if (initialFamilyId !== null) {
+      const [familyRows] = await connection.execute(
+        `SELECT Family_Id, Head_Person_Id
+         FROM family
+         WHERE Family_Id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [initialFamilyId]
+      );
+
+      if (familyRows.length === 0) {
+        throw createError(
+          "The person's family record is missing; deletion was stopped for data-integrity review",
+          409
+        );
+      }
+      familyRow = familyRows[0];
+    }
+
+    // Lock and capture only the minimum personal details needed for audit.
+    // Contact numbers, email, and address are deliberately not copied.
+    const [people] = await connection.execute(
+      `SELECT
+         Person_Id,
+         Family_Id,
+         First_Name,
+         Last_Name,
+         Gender
        FROM person
        WHERE Person_Id = ?
        LIMIT 1
@@ -873,72 +962,231 @@ const deletePerson = async (personId) => {
       throw createError("Person not found", 404);
     }
 
-    const familyId = Number(
-      people[0].Family_Id
-    );
-
-    // Identify the earliest person in the family.
-    const [headRows] = await connection.execute(
-      `SELECT Person_Id
-       FROM person
-       WHERE Family_Id = ?
-       ORDER BY Person_Id ASC
-       LIMIT 1
-       FOR UPDATE`,
-      [familyId]
-    );
-
-    const [memberCountRows] = await connection.execute(
-      `SELECT COUNT(*) AS totalMembers
-       FROM person
-       WHERE Family_Id = ?`,
-      [familyId]
-    );
-
-    const totalMembers = Number(
-      memberCountRows[0].totalMembers
-    );
-
-    const isFamilyHead =
-      headRows.length > 0 &&
-      Number(headRows[0].Person_Id) === id;
-
-    // Do not delete the family head while other members exist.
-    if (isFamilyHead && totalMembers > 1) {
+    const person = people[0];
+    const familyId = person.Family_Id == null ? null : Number(person.Family_Id);
+    if (familyId !== initialFamilyId) {
       throw createError(
-        "The family head cannot be deleted while other family members exist. Update the family-head management rules first.",
+        "The person's family assignment changed during deletion. Refresh and try again.",
         409
       );
     }
 
-    // Delete incoming and outgoing relationships.
-    await connection.execute(
-      `DELETE FROM family_relation
-       WHERE Person_Id = ?
-          OR Related_Person_Id = ?`,
+    const assignedHeadId = familyRow?.Head_Person_Id == null
+      ? null
+      : Number(familyRow.Head_Person_Id);
+
+    // The canonical head is family.Head_Person_Id. Never infer it from the
+    // earliest Person_Id. Even a sole-member head must be removed through the
+    // separate family-deletion workflow, not this person-deletion endpoint.
+    if (assignedHeadId === id) {
+      throw createError(
+        "This person is the assigned family head. Reassign the family head to another member before deleting this person. If this is the only member, use the family-deletion workflow.",
+        409
+      );
+    }
+
+    if (familyId !== null) {
+      const [memberCountRows] = await connection.execute(
+        `SELECT COUNT(*) AS totalMembers
+         FROM person
+         WHERE Family_Id = ?`,
+        [familyId]
+      );
+      if (Number(memberCountRows[0]?.totalMembers || 0) <= 1) {
+        throw createError(
+          "This is the last person in the family. Use the family-deletion workflow instead of leaving an empty family.",
+          409
+        );
+      }
+    }
+
+    const [relationshipRows] = await connection.execute(
+      `SELECT
+         Relation_Id,
+         Person_Id,
+         Related_Person_Id,
+         Relation_Type,
+         Created_At
+       FROM family_relation
+       WHERE Person_Id = ? OR Related_Person_Id = ?
+       ORDER BY Relation_Id ASC
+       FOR UPDATE`,
       [id, id]
     );
 
-    // Delete person.
-    await connection.execute(
-      `DELETE FROM person
-       WHERE Person_Id = ?`,
+    const relationshipGroups = groupDeletionRelationshipRows(relationshipRows);
+
+    // The link table is explicitly cleared only after its revocation marker
+    // has been persisted in this same transaction. The person FK is also
+    // ON DELETE CASCADE, but the explicit delete lets us verify the count.
+    const [linkRows] = await connection.execute(
+      `SELECT user_id, person_id
+       FROM user_person_link
+       WHERE person_id = ?
+       ORDER BY user_id ASC
+       FOR UPDATE`,
       [id]
     );
+
+    if (linkRows.length > 0) {
+      const linkedUserIds = linkRows.map((row) => Number(row.user_id));
+      const placeholders = linkedUserIds.map(() => "?").join(",");
+      const [accountRows] = await connection.execute(
+        `SELECT user_id, role
+         FROM user_login
+         WHERE user_id IN (${placeholders})`,
+        linkedUserIds
+      );
+
+      if (
+        accountRows.length !== linkedUserIds.length ||
+        accountRows.some((row) => row.role !== "User")
+      ) {
+        throw createError(
+          "A linked account is missing or is not an ordinary User account. Review the account link before deleting this person.",
+          409
+        );
+      }
+    }
+
+    // Preserve the complete affected relationship pair(s) before deleting
+    // them. One audit row is written per undirected pair, including any
+    // stored reciprocal row(s), using the existing DELETE audit convention.
+    for (const group of relationshipGroups) {
+      const representative = group[0];
+      await connection.execute(
+        `INSERT INTO family_relation_audit
+         (
+           action,
+           reference_relation_id,
+           old_person_id,
+           old_related_person_id,
+           new_person_id,
+           new_related_person_id,
+           old_snapshot,
+           new_snapshot,
+           reason,
+           actor_user_id,
+           actor_role,
+           created_at
+         )
+         VALUES ('DELETE', ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, ?, NOW())`,
+        [
+          representative.relationId,
+          representative.personId,
+          representative.relatedPersonId,
+          JSON.stringify(group),
+          reason,
+          actorUserId,
+          actorRole,
+        ]
+      );
+    }
+
+    // user_person_link_revocation is keyed by user_id and intentionally holds
+    // the latest revocation state. This matches the existing Admin unlink
+    // workflow and prevents verified-email auto-linking after deletion.
+    for (const link of linkRows) {
+      await connection.execute(
+        `INSERT INTO user_person_link_revocation
+         (user_id, previous_person_id, revoked_by_user_id, revoked_at)
+         VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+         ON DUPLICATE KEY UPDATE
+           previous_person_id = VALUES(previous_person_id),
+           revoked_by_user_id = VALUES(revoked_by_user_id),
+           revoked_at = CURRENT_TIMESTAMP`,
+        [Number(link.user_id), id, actorUserId]
+      );
+    }
+
+    const personSnapshot = {
+      personId: id,
+      familyId,
+      firstName: person.First_Name ?? null,
+      lastName: person.Last_Name ?? null,
+      gender: person.Gender ?? null,
+    };
+
+    await connection.execute(
+      `INSERT INTO person_deletion_audit
+       (
+         person_id,
+         family_id,
+         person_snapshot,
+         relationship_row_count,
+         relationship_pair_count,
+         revoked_user_count,
+         actor_user_id,
+         actor_role,
+         reason,
+         created_at
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [
+        id,
+        familyId,
+        JSON.stringify(personSnapshot),
+        relationshipRows.length,
+        relationshipGroups.length,
+        linkRows.length,
+        actorUserId,
+        actorRole,
+        reason,
+      ]
+    );
+
+    const [relationshipDeleteResult] = await connection.execute(
+      `DELETE FROM family_relation
+       WHERE Person_Id = ? OR Related_Person_Id = ?`,
+      [id, id]
+    );
+
+    if (Number(relationshipDeleteResult.affectedRows) !== relationshipRows.length) {
+      throw createError(
+        "Relationship records changed during deletion. All changes were rolled back; refresh and try again.",
+        409
+      );
+    }
+
+    const [linkDeleteResult] = await connection.execute(
+      `DELETE FROM user_person_link WHERE person_id = ?`,
+      [id]
+    );
+
+    if (Number(linkDeleteResult.affectedRows) !== linkRows.length) {
+      throw createError(
+        "The linked account changed during deletion. All changes were rolled back; refresh and try again.",
+        409
+      );
+    }
+
+    const [personDeleteResult] = await connection.execute(
+      `DELETE FROM person
+       WHERE Person_Id = ?
+         AND Family_Id <=> ?`,
+      [id, familyId]
+    );
+
+    if (Number(personDeleteResult.affectedRows) !== 1) {
+      throw createError(
+        "The person record changed before deletion could complete. All changes were rolled back; refresh and try again.",
+        409
+      );
+    }
 
     await connection.commit();
 
     return {
       personId: id,
       familyId,
-      message:
-        "Person and associated relationship records deleted successfully"
+      deletedRelationshipRows: relationshipRows.length,
+      deletedRelationshipPairs: relationshipGroups.length,
+      revokedUserCount: linkRows.length,
+      message: "Person deleted successfully; relationship, account-revocation, and deletion audit records were committed",
     };
-
   } catch (error) {
     await rollbackSafely(connection);
     throw error;
-
   } finally {
     connection.release();
   }

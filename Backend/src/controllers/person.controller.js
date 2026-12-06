@@ -129,7 +129,9 @@ const correctPersonGender = asyncHandler(async (req, res) => {
 
 const deletePerson = asyncHandler(async (req, res) => {
   const result = await personService.deletePerson(
-    req.params.personId
+    req.params.personId,
+    req.body || {},
+    req.user
   );
 
   setPrivateResponseHeaders(res);
@@ -140,6 +142,9 @@ const deletePerson = asyncHandler(async (req, res) => {
     data: {
       personId: result.personId,
       familyId: result.familyId,
+      deletedRelationshipRows: result.deletedRelationshipRows,
+      deletedRelationshipPairs: result.deletedRelationshipPairs,
+      revokedUserCount: result.revokedUserCount,
     },
   });
 });

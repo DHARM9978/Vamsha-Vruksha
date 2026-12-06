@@ -128,6 +128,28 @@ const updateFamily = asyncHandler(async (req, res) => {
 });
 
 // ==========================================
+// ASSIGN FAMILY HEAD
+// PATCH /api/families/:familyId/head
+// Admin-only route
+// ==========================================
+
+const assignFamilyHead = asyncHandler(async (req, res) => {
+  const result = await familyService.assignFamilyHead({
+    familyId: req.params.familyId,
+    headPersonId: req.body.headPersonId,
+    reason: req.body.reason,
+    actorUserId: req.user?.userId,
+    actorRole: req.user?.role,
+  });
+  setPrivateResponseHeaders(res);
+  return res.status(200).json({
+    success: true,
+    message: result.changed ? "Family head reassigned successfully" : "The selected person is already the family head",
+    data: result,
+  });
+});
+
+// ==========================================
 // DELETE FAMILY
 // DELETE /api/families/:familyId
 // Admin-only route
@@ -135,7 +157,9 @@ const updateFamily = asyncHandler(async (req, res) => {
 
 const deleteFamily = asyncHandler(async (req, res) => {
   const result = await familyService.deleteFamily(
-    req.params.familyId
+    req.params.familyId,
+    req.body || {},
+    req.user || {}
   );
 
   setPrivateResponseHeaders(res);
@@ -145,6 +169,10 @@ const deleteFamily = asyncHandler(async (req, res) => {
     message: result.message,
     data: {
       familyId: result.familyId,
+      deletedPersonCount: result.deletedPersonCount,
+      deletedRelationshipRows: result.deletedRelationshipRows,
+      deletedRelationshipPairs: result.deletedRelationshipPairs,
+      revokedUserCount: result.revokedUserCount,
     },
   });
 });
@@ -158,5 +186,6 @@ module.exports = {
   getAllFamilies,
   getFamilyById,
   updateFamily,
+  assignFamilyHead,
   deleteFamily,
 };
