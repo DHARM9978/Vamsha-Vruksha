@@ -137,6 +137,13 @@ router.get(
   authController.getCurrentUser
 );
 
+// POST /api/auth/logout
+router.post(
+  "/logout",
+  authenticate,
+  authController.logout
+);
+
 // ======================================================
 // 3. FORGOT PASSWORD AND RESET PASSWORD
 // ======================================================

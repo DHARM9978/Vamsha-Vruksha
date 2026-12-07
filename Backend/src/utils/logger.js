@@ -1,4 +1,5 @@
 const winston = require("winston");
+const { redactMetadata } = require("./logRedaction");
 const fs = require("fs");
 const path = require("path");
 
@@ -14,56 +15,15 @@ const isProduction = process.env.NODE_ENV === "production";
 const logLevel =
   process.env.LOG_LEVEL || (isProduction ? "info" : "debug");
 
-// Redact sensitive metadata before it reaches any log transport.
-// Keep log messages static; pass diagnostic context as metadata.
-const SENSITIVE_KEY_PATTERN =
-  /password|passwd|pwd|secret|token|authorization|cookie|otp|email|phone|mobile|address|api[_-]?key|jwt|session|stack|error|refresh|credential/i;
-
-const redactValue = (value, seen = new WeakSet()) => {
-  if (value === null || typeof value !== "object") {
-    return value;
-  }
-
-  if (seen.has(value)) {
-    return "[Circular]";
-  }
-
-  seen.add(value);
-
-  if (Array.isArray(value)) {
-    return value.map((item) => redactValue(item, seen));
-  }
-
-  const safeObject = {};
-
-  for (const [key, nestedValue] of Object.entries(value)) {
-    if (SENSITIVE_KEY_PATTERN.test(key) || key.toLowerCase() === "message") {
-      safeObject[key] = "[REDACTED]";
-    } else {
-      safeObject[key] = redactValue(nestedValue, seen);
-    }
-  }
-
-  return safeObject;
-};
-
+// Sanitize all metadata before it reaches any log transport.
 const redactSensitiveMetadata = winston.format((info) => {
-  const seen = new WeakSet();
-
+  const safeMetadata = redactMetadata(info);
   for (const key of Object.keys(info)) {
-    // Preserve Winston's actual log message and core formatting fields.
-    // All additional metadata is sanitized recursively.
-    if (["level", "message", "timestamp"].includes(key)) {
+    if (key === "level" || key === "message" || key === "timestamp") {
       continue;
     }
-
-    if (SENSITIVE_KEY_PATTERN.test(key) || key.toLowerCase() === "stack") {
-      info[key] = "[REDACTED]";
-    } else {
-      info[key] = redactValue(info[key], seen);
-    }
+    info[key] = safeMetadata[key];
   }
-
   return info;
 });
 

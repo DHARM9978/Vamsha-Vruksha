@@ -119,11 +119,39 @@ app.use(
         return callback(null, true);
       }
 
-      return callback(new Error("Origin is not allowed by CORS"));
+      return callback(null, false);
     },
     credentials: true,
   })
 );
+
+// Cookie-authenticated requests need CSRF protection. For unsafe HTTP
+// methods, require the browser Origin to match the configured frontend
+// allow-list whenever the authentication cookie is present.
+const AUTH_COOKIE_NAME = "vv_auth_token";
+const csrfOriginGuard = (req, res, next) => {
+  const safeMethod = ["GET", "HEAD", "OPTIONS"].includes(req.method);
+  const cookieHeader = req.headers.cookie || "";
+  const hasAuthCookie = cookieHeader.split(";").some((part) =>
+    part.trim().startsWith(`${AUTH_COOKIE_NAME}=`)
+  );
+
+  if (safeMethod || !hasAuthCookie) {
+    return next();
+  }
+
+  const origin = req.get("origin");
+  if (!origin || !allowedOrigins.includes(origin)) {
+    return res.status(403).json({
+      success: false,
+      message: "Request origin is not allowed",
+    });
+  }
+
+  return next();
+};
+
+app.use(csrfOriginGuard);
 
 // ======================================================
 // 3. PUBLIC HEALTH CHECK
@@ -237,6 +265,11 @@ app.use("/api/my-family", myFamilyRoutes);
 
 // Family CRUD endpoints.
 app.use("/api/families", familyRoutes);
+
+// Overview routes must come before broadly mounted /api routers.
+// This allows the public-stats endpoint to remain publicly accessible.
+// Protected overview endpoints retain their internal authentication.
+app.use("/api/overview", overviewRoutes);
 
 // Person and relationship endpoints.
 app.use("/api", personRoutes);

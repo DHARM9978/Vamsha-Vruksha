@@ -4,8 +4,6 @@ const API_BASE_URL = (
   "http://localhost:5000/api"
 ).replace(/\/+$/, "");
 
-const TOKEN_STORAGE_KEY = "vv.auth.token";
-
 // ======================================================
 // API RESPONSE TYPES
 // ======================================================
@@ -46,44 +44,22 @@ export class ApiError extends Error {
   }
 }
 
-// ======================================================
-// TOKEN MANAGEMENT
-// ======================================================
-
+// Authentication is carried by an HttpOnly cookie. JavaScript must never
+// read or persist the JWT. The cached profile is display data only.
 export const tokenStorage = {
-  get(): string | null {
-    if (typeof window === "undefined") {
-      return null;
-    }
-
-    try {
-      return localStorage.getItem(TOKEN_STORAGE_KEY);
-    } catch {
-      return null;
-    }
+  get(): null {
+    return null;
   },
-
-  set(token: string): void {
-    if (typeof window === "undefined") {
-      return;
-    }
-
-    try {
-      localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } catch {
-      throw new Error("Unable to save authentication token.");
-    }
+  set(_token: string): void {
+    // Intentionally disabled: JWTs are stored only in the HttpOnly cookie.
   },
-
   clear(): void {
-    if (typeof window === "undefined") {
-      return;
-    }
-
+    if (typeof window === "undefined") return;
     try {
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      localStorage.removeItem("vv.auth.token");
+      localStorage.removeItem("vv.auth.session");
     } catch {
-      // Ignore storage errors during logout.
+      // Ignore storage errors during local session cleanup.
     }
   },
 };
@@ -120,14 +96,7 @@ async function request<T>(
 
   headers.set("Accept", "application/json");
 
-  // Attach JWT when authentication is enabled.
-  if (auth) {
-    const token = tokenStorage.get();
-
-    if (token) {
-      headers.set("Authorization", `Bearer ${token}`);
-    }
-  }
+  // Browser authentication uses the server-issued HttpOnly cookie.
 
   let requestBody: BodyInit | undefined;
 
@@ -151,6 +120,7 @@ async function request<T>(
   const requestConfig: RequestInit = {
     ...fetchOptions,
     headers,
+    credentials: "include",
   };
 
   if (requestBody !== undefined) {

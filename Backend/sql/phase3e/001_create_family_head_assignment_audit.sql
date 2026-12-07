@@ -1,8 +1,6 @@
 -- Phase 3E-2: durable audit trail for Admin family-head reassignment.
--- Run once in the vamsha_vruksha database before enabling the endpoint.
--- No foreign keys are intentional: audit history should survive later removal
--- of a family, person, or user account.
-
+-- This migration intentionally has no foreign keys so audit history survives
+-- later removal of the referenced family, person, or user account.
 CREATE TABLE IF NOT EXISTS family_head_assignment_audit (
   audit_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   family_id INT NOT NULL,

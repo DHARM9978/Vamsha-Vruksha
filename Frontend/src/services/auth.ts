@@ -1,7 +1,6 @@
 
 import {
   api,
-  tokenStorage,
   ApiError,
   type ApiResponse,
 } from "@/lib/api-client";
@@ -26,7 +25,6 @@ interface BackendUser {
 }
 
 interface LoginResponse {
-  token: string;
   user: BackendUser;
 }
 
@@ -98,11 +96,6 @@ function readSession(): Session | null {
     return null;
   }
 
-  // A cached user session without a JWT is not authenticated.
-  if (!tokenStorage.get()) {
-    return null;
-  }
-
   try {
     const raw = localStorage.getItem(SESSION_KEY);
 
@@ -137,9 +130,19 @@ function writeSession(session: Session | null): void {
   }
 }
 
-function clearSession(): void {
-  tokenStorage.clear();
+export function clearLocalSession(): void {
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.removeItem("vv.auth.token");
+    } catch {
+      // Ignore legacy token cleanup errors.
+    }
+  }
   writeSession(null);
+}
+
+function clearSession(): void {
+  clearLocalSession();
 }
 
 // ======================================================
@@ -193,23 +196,14 @@ export async function signIn(
 
   const result = getResponseData(response);
 
-  if (!result.token || !result.user) {
+  if (!result.user) {
     throw new Error(
       "Invalid login response received from server."
     );
   }
 
   const session = mapBackendUser(result.user);
-
-  // Save JWT before saving the session.
-  tokenStorage.set(result.token);
-
-  try {
-    writeSession(session);
-  } catch (error) {
-    clearSession();
-    throw error;
-  }
+  writeSession(session);
 
   return session;
 }
@@ -218,12 +212,17 @@ export async function signIn(
 // LOGOUT
 // ======================================================
 
-export function signOut(): void {
-  clearSession();
-
-  pendingOtp = null;
-  signupOtpVerified = false;
-  verifiedResetOtp = null;
+export async function signOut(): Promise<void> {
+  try {
+    await api.post<ApiResponse>("/auth/logout", undefined);
+  } finally {
+    // Clear local profile data even when the API is unreachable. The
+    // HttpOnly cookie can only be cleared by the server response.
+    clearSession();
+    pendingOtp = null;
+    signupOtpVerified = false;
+    verifiedResetOtp = null;
+  }
 }
 
 // ======================================================

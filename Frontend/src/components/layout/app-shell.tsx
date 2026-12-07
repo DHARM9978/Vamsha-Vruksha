@@ -301,8 +301,13 @@ export function AppShell({
   }, [pathname]);
 
   async function handleLogout() {
-    signOut();
-    navigate({ to: "/login", replace: true });
+    try {
+      await signOut();
+    } catch {
+      // Local session data is cleared by signOut even if the API is offline.
+    } finally {
+      navigate({ to: "/login", replace: true });
+    }
   }
 
   const roleBadge = (

@@ -278,12 +278,13 @@ const resolvePersonLinkByVerifiedEmail = async (account) => {
   const connection = await db.getConnection();
 
   let inserted = false;
+  let reloadExistingLink = false;
+  let recoverDuplicateLink = false;
 
   try {
     await connection.beginTransaction();
 
     // Lock the account row to reduce concurrent auto-link attempts.
-
     const [accountRows] = await connection.execute(
       `SELECT
          user_id,
@@ -321,11 +322,102 @@ const resolvePersonLinkByVerifiedEmail = async (account) => {
     if (userLinkRows.length > 0) {
       await connection.commit();
 
-      // A mapping may have been created concurrently (for example by an
-      // Admin). Reload its method and linked-person email, then apply the
-      // same validation used by the normal existing-mapping path.
-      const existingLink = await findExistingPersonLink(account.userId);
+      // Reload and validate the concurrently-created mapping only after
+      // releasing this transaction's connection back to the pool.
+      reloadExistingLink = true;
+    } else {
+      // Re-check and lock the matched person so an email change
+      // between lookup and insert cannot silently create a stale link.
+      const [personRows] = await connection.execute(
+        `SELECT
+           Person_Id,
+           Family_Id
+         FROM person
+         WHERE Person_Id = ?
+           AND Email IS NOT NULL
+           AND TRIM(Email) <> ''
+           AND LOWER(TRIM(Email)) = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [personId, account.email]
+      );
 
+      if (personRows.length === 0) {
+        throw createError(
+          "The matching family member email changed during linking. Please sign in again or contact an Admin.",
+          409,
+          "PERSON_EMAIL_CHANGED"
+        );
+      }
+
+      // Revalidate family assignment while holding the person row lock.
+      if (!toPositiveIdOrNull(personRows[0].Family_Id)) {
+        throw createError(
+          "The matching family member is no longer assigned to a family. Please contact an Admin before linking your account.",
+          409,
+          "PERSON_FAMILY_ASSIGNMENT_CHANGED"
+        );
+      }
+
+      const [personLinkRows] = await connection.execute(
+        `SELECT user_id
+         FROM user_person_link
+         WHERE person_id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [personId]
+      );
+
+      if (personLinkRows.length > 0) {
+        throw createError(
+          "This family member is already linked to another login account. Please contact an Admin.",
+          409,
+          "PERSON_ALREADY_LINKED"
+        );
+      }
+
+      await connection.execute(
+        `INSERT INTO user_person_link
+         (
+           user_id,
+           person_id,
+           linked_by_user_id,
+           link_method
+         )
+         VALUES (?, ?, NULL, 'verified_email')`,
+        [account.userId, personId]
+      );
+
+      await connection.commit();
+      inserted = true;
+    }
+
+  } catch (error) {
+    try {
+      await connection.rollback();
+    } catch (rollbackError) {
+      logger.error("Failed to roll back automatic person linking", {
+        userId: account.userId,
+        errorName: rollbackError.name,
+      });
+    }
+
+    // A concurrent request may have created the same mapping. Defer the
+    // recovery lookup until after finally releases this connection.
+    if (error && error.code === "ER_DUP_ENTRY") {
+      recoverDuplicateLink = true;
+    } else {
+      throw error;
+    }
+
+  } finally {
+    connection.release();
+  }
+
+  if (reloadExistingLink || recoverDuplicateLink) {
+    const existingLink = await findExistingPersonLink(account.userId);
+
+    if (reloadExistingLink) {
       if (!existingLink) {
         throw createError(
           "The family link changed while access was being resolved. Please try again.",
@@ -340,107 +432,18 @@ const resolvePersonLinkByVerifiedEmail = async (account) => {
       };
     }
 
-    // Re-check and lock the matched person so an email change
-    // between lookup and insert cannot silently create a stale link.
-
-    const [personRows] = await connection.execute(
-      `SELECT
-         Person_Id,
-         Family_Id
-       FROM person
-       WHERE Person_Id = ?
-         AND Email IS NOT NULL
-         AND TRIM(Email) <> ''
-         AND LOWER(TRIM(Email)) = ?
-       LIMIT 1
-       FOR UPDATE`,
-      [personId, account.email]
-    );
-
-    if (personRows.length === 0) {
-      throw createError(
-        "The matching family member email changed during linking. Please sign in again or contact an Admin.",
-        409,
-        "PERSON_EMAIL_CHANGED"
-      );
-    }
-
-    // Revalidate family assignment while holding the person row lock.
-    // This prevents automatic linking if the family assignment was removed
-    // after the initial email lookup.
-    if (!toPositiveIdOrNull(personRows[0].Family_Id)) {
-      throw createError(
-        "The matching family member is no longer assigned to a family. Please contact an Admin before linking your account.",
-        409,
-        "PERSON_FAMILY_ASSIGNMENT_CHANGED"
-      );
-    }
-
-    const [personLinkRows] = await connection.execute(
-      `SELECT user_id
-       FROM user_person_link
-       WHERE person_id = ?
-       LIMIT 1
-       FOR UPDATE`,
-      [personId]
-    );
-
-    if (personLinkRows.length > 0) {
-      throw createError(
-        "This family member is already linked to another login account. Please contact an Admin.",
-        409,
-        "PERSON_ALREADY_LINKED"
-      );
-    }
-
-    await connection.execute(
-      `INSERT INTO user_person_link
-       (
-         user_id,
-         person_id,
-         linked_by_user_id,
-         link_method
-       )
-       VALUES (?, ?, NULL, 'verified_email')`,
-      [account.userId, personId]
-    );
-
-    await connection.commit();
-    inserted = true;
-
-  } catch (error) {
-    try {
-      await connection.rollback();
-    } catch (rollbackError) {
-      logger.error("Failed to roll back automatic person linking", {
+    if (existingLink && Number(existingLink.personId) === personId) {
+      return {
         userId: account.userId,
-        errorName: rollbackError.name,
-      });
+        ...validateExistingPersonLink(account, existingLink),
+      };
     }
 
-    // A concurrent request may have created the same mapping.
-
-    if (error && error.code === "ER_DUP_ENTRY") {
-      const existing = await findExistingPersonLink(account.userId);
-
-      if (existing && Number(existing.personId) === personId) {
-        return {
-          userId: account.userId,
-          ...validateExistingPersonLink(account, existing),
-        };
-      }
-
-      throw createError(
-        "This account or family member is already linked to another record. Please ask an Admin to review the link.",
-        409,
-        "PERSON_LINK_CONFLICT"
-      );
-    }
-
-    throw error;
-
-  } finally {
-    connection.release();
+    throw createError(
+      "This account or family member is already linked to another record. Please ask an Admin to review the link.",
+      409,
+      "PERSON_LINK_CONFLICT"
+    );
   }
 
   if (inserted) {

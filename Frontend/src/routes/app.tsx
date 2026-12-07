@@ -8,10 +8,9 @@ import { AppShell } from "@/components/layout/app-shell";
 import { AppSessionProvider } from "@/lib/app-session";
 import {
   api,
-  tokenStorage,
   type ApiResponse,
 } from "@/lib/api-client";
-import { getSession, signOut } from "@/services/auth";
+import { clearLocalSession, getSession } from "@/services/auth";
 import type { Role, Session } from "@/types";
 
 type BackendRole = "Admin" | "User";
@@ -40,12 +39,7 @@ function mapBackendRole(role: BackendRole): Role {
 }
 
 function clearInvalidSession(): void {
-  try {
-    signOut();
-  } catch {
-    // Always clear the authentication token, even if session storage fails.
-    tokenStorage.clear();
-  }
+  clearLocalSession();
 }
 
 /**
@@ -53,11 +47,6 @@ function clearInvalidSession(): void {
  * The backend's /auth/me endpoint is the source of truth for the user and role.
  */
 async function validateSession(): Promise<Session> {
-  if (!tokenStorage.get()) {
-    clearInvalidSession();
-    throw redirect({ to: "/login" });
-  }
-
   const cachedSession = getSession();
 
   let response: ApiResponse<CurrentUserResponse>;

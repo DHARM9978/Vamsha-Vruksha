@@ -165,6 +165,16 @@ const validateEnvironment = () => {
 // DATABASE CONNECTION CHECK
 // ======================================================
 
+const getSafeErrorName = (error) =>
+  typeof error?.name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)
+    ? error.name
+    : "Error";
+
+const getSafeErrorCode = (error) =>
+  typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code)
+    ? error.code
+    : undefined;
+
 const checkDatabaseConnection = async () => {
   const connection = await db.getConnection();
 
@@ -233,8 +243,8 @@ const shutdown = async (signal) => {
     logger.error(
       "Error during graceful shutdown",
       {
-        errorName: error.name,
-        message: error.message,
+        errorName: getSafeErrorName(error),
+        errorCode: getSafeErrorCode(error),
       }
     );
 
@@ -284,8 +294,8 @@ const startServer = async () => {
     logger.error(
       "Backend startup failed",
       {
-        errorName: error.name,
-        message: error.message,
+        errorName: getSafeErrorName(error),
+        errorCode: getSafeErrorCode(error),
       }
     );
 
@@ -295,7 +305,8 @@ const startServer = async () => {
       logger.error(
         "Failed to close database pool",
         {
-          message: databaseError.message,
+          errorName: getSafeErrorName(databaseError),
+          errorCode: getSafeErrorCode(databaseError),
         }
       );
     }

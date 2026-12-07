@@ -247,6 +247,27 @@ const verifySignupOtp = async ({
   try {
     await connection.beginTransaction();
 
+    // Use a consistent account-then-OTP lock order. Resend operations
+    // lock the account row first, so verification must do the same to
+    // reduce deadlocks during simultaneous verify/resend requests.
+    const [signupUsers] = await connection.execute(
+      `SELECT user_id, is_verified
+       FROM user_login
+       WHERE user_email = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [normalizedEmail]
+    );
+
+    if (
+      signupUsers.length !== 1 ||
+      Number(signupUsers[0].is_verified) !== 0
+    ) {
+      throw createError(
+        "OTP not found. Please request a new OTP."
+      );
+    }
+
     const [otpRows] = await connection.execute(
       `SELECT
          id,
@@ -645,6 +666,34 @@ const loginUser = async ({
 };
 
 // ==========================================
+// 5. REVOKE ALL USER TOKENS (LOGOUT)
+// ==========================================
+
+// token_version is account-wide: this invalidates every JWT currently
+// issued for the account, including sessions on other devices.
+const revokeUserTokens = async (userId) => {
+  const normalizedUserId = Number(userId);
+
+  if (!Number.isSafeInteger(normalizedUserId) || normalizedUserId <= 0) {
+    throw createError("Invalid authenticated user", 401);
+  }
+
+  const [result] = await db.execute(
+    `UPDATE user_login
+     SET token_version = token_version + 1
+     WHERE user_id = ?
+       AND token_version < 4294967295`,
+    [normalizedUserId]
+  );
+
+  if (result.affectedRows !== 1) {
+    throw createError("Unable to revoke the current session", 409);
+  }
+
+  return { message: "Logout successful" };
+};
+
+// ==========================================
 // 5. GET CURRENT AUTHENTICATED USER
 // ==========================================
 
@@ -714,6 +763,7 @@ const requestPasswordReset = async ({ email }) => {
       `SELECT
          user_id,
          user_email,
+         is_verified,
          password_reset_otp_requested_at,
          CASE
            WHEN password_reset_otp_requested_at IS NULL THEN NULL
@@ -736,7 +786,10 @@ const requestPasswordReset = async ({ email }) => {
     // Use the same response for unknown email addresses to reduce
     // account enumeration. No OTP is created or sent when the account
     // does not exist.
-    if (users.length === 0) {
+    if (
+      users.length === 0 ||
+      Number(users[0].is_verified) !== 1
+    ) {
       await connection.commit();
 
       return {
@@ -860,6 +913,24 @@ const verifyPasswordResetOtp = async ({
 
   try {
     await connection.beginTransaction();
+
+    // Lock/check the account before the OTP, matching the same lock
+    // order used by forgot-password requests and password resets.
+    const [users] = await connection.execute(
+      `SELECT user_id, is_verified
+       FROM user_login
+       WHERE user_email = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [normalizedEmail]
+    );
+
+    if (
+      users.length !== 1 ||
+      Number(users[0].is_verified) !== 1
+    ) {
+      throw createError("Invalid or expired OTP");
+    }
 
     const [records] = await connection.execute(
       `SELECT
@@ -994,7 +1065,7 @@ const resetPassword = async ({
     // lock order as requestPasswordReset() and reduces deadlock risk when
     // a reset request and a password reset happen concurrently.
     const [users] = await connection.execute(
-      `SELECT user_id, token_version
+      `SELECT user_id, token_version, is_verified
        FROM user_login
        WHERE user_email = ?
        LIMIT 1
@@ -1002,7 +1073,10 @@ const resetPassword = async ({
       [normalizedEmail]
     );
 
-    if (users.length !== 1) {
+    if (
+      users.length !== 1 ||
+      Number(users[0].is_verified) !== 1
+    ) {
       throw createError("Invalid or expired OTP");
     }
 
@@ -1184,6 +1258,7 @@ module.exports = {
   verifySignupOtp,
   resendSignupOtp,
   loginUser,
+  revokeUserTokens,
   getCurrentUser,
   requestPasswordReset,
   verifyPasswordResetOtp,

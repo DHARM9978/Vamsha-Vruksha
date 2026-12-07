@@ -1,8 +1,7 @@
 -- Phase 3E-3: durable audit trail for Admin person deletion.
--- Run once in the vamsha_vruksha database BEFORE enabling the updated DELETE endpoint.
 -- No foreign keys are intentional: audit history must survive later removal
 -- of a person, family, or user account. The snapshot excludes contact details.
-
+-- actor_user_id is BIGINT UNSIGNED to match user_login.user_id and the live DB.
 CREATE TABLE IF NOT EXISTS person_deletion_audit (
   audit_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   person_id INT NOT NULL,
@@ -11,7 +10,7 @@ CREATE TABLE IF NOT EXISTS person_deletion_audit (
   relationship_row_count INT UNSIGNED NOT NULL DEFAULT 0,
   relationship_pair_count INT UNSIGNED NOT NULL DEFAULT 0,
   revoked_user_count INT UNSIGNED NOT NULL DEFAULT 0,
-  actor_user_id INT NOT NULL,
+  actor_user_id BIGINT UNSIGNED NOT NULL,
   actor_role VARCHAR(32) NOT NULL,
   reason VARCHAR(500) NOT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

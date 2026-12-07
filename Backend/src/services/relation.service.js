@@ -1,6 +1,16 @@
 const pool = require("../config/db");
 const logger = require("../utils/logger");
 
+const getSafeErrorName = (error) =>
+  typeof error?.name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)
+    ? error.name
+    : "Error";
+
+const getSafeErrorCode = (error) =>
+  typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code)
+    ? error.code
+    : undefined;
+
 // ======================================================
 // CONSTANTS
 // ======================================================
@@ -377,7 +387,8 @@ const releaseParentGraphLock = async (connection) => {
     return Number(rows[0]?.released) === 1;
   } catch (error) {
     logger.error("Could not release parent graph advisory lock", {
-      message: error.message,
+      errorName: getSafeErrorName(error),
+      errorCode: getSafeErrorCode(error),
     });
     return false;
   }

@@ -5,10 +5,40 @@ const jwt = require("jsonwebtoken");
 const db = require("../config/db");
 const asyncHandler = require("../utils/asyncHandler");
 
+const AUTH_COOKIE_NAME = "vv_auth_token";
+
+const readCookie = (cookieHeader, name) => {
+  if (typeof cookieHeader !== "string") return null;
+
+  for (const part of cookieHeader.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+
+    const key = part.slice(0, separator).trim();
+    if (key !== name) continue;
+
+    const value = part.slice(separator + 1).trim();
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+};
+
 const unauthorized = (
   res,
   message = "Invalid or expired authentication token"
 ) => {
+  res.clearCookie(AUTH_COOKIE_NAME, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/api",
+  });
+
   return res.status(401).json({
     success: false,
     message,
@@ -20,22 +50,25 @@ const authenticate = asyncHandler(async (req, res, next) => {
   // 1. EXTRACT BEARER TOKEN
   // ======================================================
 
+  const cookieToken = readCookie(
+    req.headers.cookie,
+    AUTH_COOKIE_NAME
+  );
   const authorization = req.headers.authorization;
+  const match =
+    typeof authorization === "string"
+      ? authorization.match(/^Bearer\s+(.+)$/i)
+      : null;
+  const bearerToken = match?.[1]?.trim() || null;
 
-  if (typeof authorization !== "string") {
-    return unauthorized(
-      res,
-      "Authentication token is required"
-    );
-  }
-
-  const match = authorization.match(/^Bearer\s+(.+)$/i);
-  const token = match?.[1]?.trim();
+  // Browser sessions use the HttpOnly cookie. Bearer support is retained
+  // for existing trusted non-browser API clients during the transition.
+  const token = cookieToken || bearerToken;
 
   if (!token) {
     return unauthorized(
       res,
-      "Authentication token is missing"
+      "Authentication token is required"
     );
   }
 

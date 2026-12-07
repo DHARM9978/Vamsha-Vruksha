@@ -1,4 +1,5 @@
 const authService = require("../services/auth.service");
+const jwt = require("jsonwebtoken");
 
 // ======================================================
 // RESPONSE HELPERS
@@ -11,6 +12,32 @@ const setPrivateResponseHeaders = (res) => {
   );
   res.set("Pragma", "no-cache");
   res.set("Expires", "0");
+};
+
+const AUTH_COOKIE_NAME = "vv_auth_token";
+
+const getAuthCookieOptions = () => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax",
+  path: "/api",
+});
+
+const setAuthCookie = (res, token) => {
+  const decoded = jwt.decode(token);
+  const maxAge =
+    decoded && Number.isFinite(decoded.exp)
+      ? Math.max(0, decoded.exp * 1000 - Date.now())
+      : undefined;
+
+  res.cookie(AUTH_COOKIE_NAME, token, {
+    ...getAuthCookieOptions(),
+    ...(maxAge === undefined ? {} : { maxAge }),
+  });
+};
+
+const clearAuthCookie = (res) => {
+  res.clearCookie(AUTH_COOKIE_NAME, getAuthCookieOptions());
 };
 
 // Explicit allow-list for account data returned to the frontend.
@@ -141,15 +168,35 @@ const login = handle(async (req, res) => {
     throw error;
   }
 
+  setAuthCookie(res, result.token);
   setPrivateResponseHeaders(res);
 
   return res.status(200).json({
     success: true,
     message: "Login successful",
     data: {
-      token: result.token,
       user: pickUserProfile(result.user),
     },
+  });
+});
+
+// ======================================================
+// 5. LOGOUT (ACCOUNT-WIDE TOKEN REVOCATION)
+// POST /api/auth/logout
+// ======================================================
+
+const logout = handle(async (req, res) => {
+  // Clear the browser cookie even if the database revocation fails.
+  // The response will still report the server-side failure.
+  clearAuthCookie(res);
+  setPrivateResponseHeaders(res);
+
+  const userId = req.user?.userId;
+  await authService.revokeUserTokens(userId);
+
+  return res.status(200).json({
+    success: true,
+    message: "Logout successful. All sessions for this account have been revoked.",
   });
 });
 
@@ -246,6 +293,7 @@ module.exports = {
   verifySignupOtp,
   resendSignupOtp,
   login,
+  logout,
   getCurrentUser,
   forgotPassword,
   verifyResetOtp,
