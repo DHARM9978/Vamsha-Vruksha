@@ -497,23 +497,24 @@ export async function resetPassword(
 // ======================================================
 
 export async function changePassword(
-  _session: Session,
+  session: Session,
   currentPassword: string,
-  newPassword: string
+  newPassword: string,
 ): Promise<void> {
-  const response = await api.patch<ApiResponse>(
-    "/users/change-password",
-    {
-      currentPassword,
-      newPassword,
-      confirmPassword: newPassword,
-    }
-  );
+  if (!session || (session.role !== "admin" && session.role !== "user")) {
+    throw new Error("Your session is invalid. Please sign in again.");
+  }
+
+  const endpoint = session.role === "admin" ? "/admin/change-password" : "/users/change-password";
+
+  const response = await api.patch<ApiResponse>(endpoint, {
+    currentPassword,
+    newPassword,
+    confirmPassword: newPassword,
+  });
 
   if (!response.success) {
-    throw new Error(
-      response.message || "Unable to change password."
-    );
+    throw new Error(response.message || "Unable to change password.");
   }
 }
 

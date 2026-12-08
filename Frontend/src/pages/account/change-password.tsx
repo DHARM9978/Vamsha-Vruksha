@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
@@ -9,10 +10,12 @@ import { FormField, PasswordRuleChecklist } from "@/components/ui/form-field";
 import { PageFade } from "@/components/ui/motion";
 import { PasswordInput } from "@/components/ui/password-input";
 import { changePasswordSchema, type ChangePasswordValues } from "@/lib/schemas";
-import { changePassword } from "@/services/auth";
+import { changePassword, signOut } from "@/services/auth";
 import type { Session } from "@/types";
 
 export function ChangePasswordPage({ session }: { session: Session }) {
+  const navigate = useNavigate();
+
   const {
     register,
     handleSubmit,
@@ -27,20 +30,36 @@ export function ChangePasswordPage({ session }: { session: Session }) {
   async function onSubmit(values: ChangePasswordValues) {
     try {
       await changePassword(session, values.currentPassword, values.newPassword);
-      toast.success("Password changed", {
-        description: "Demo mode: the mock account's password was updated. Nothing was sent to a server.",
-      });
-      reset();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not change the password.");
+      return;
     }
+
+    reset();
+
+    // Both backend password-change services increment token_version. The
+    // current JWT is therefore no longer valid. signOut clears the cached
+    // frontend session in its finally block; the server rejects the stale
+    // cookie and clears it through the authentication middleware.
+    try {
+      await signOut();
+    } catch {
+      // Password change has already succeeded. The old token is revoked,
+      // even when the follow-up logout request cannot complete normally.
+    }
+
+    toast.success("Password changed", {
+      description: "Your password has been updated. Please sign in again with your new password.",
+    });
+
+    await navigate({ to: "/login", replace: true });
   }
 
   return (
     <PageFade>
       <PageHeader
         title="Change Password"
-        description="Update the password for your demo account."
+        description="Update the password for your account."
         breadcrumbs={[{ label: "Change Password" }]}
       />
 
@@ -53,9 +72,18 @@ export function ChangePasswordPage({ session }: { session: Session }) {
               required
               error={errors.currentPassword?.message}
             >
-              <PasswordInput id="cp-current" autoComplete="current-password" {...register("currentPassword")} />
+              <PasswordInput
+                id="cp-current"
+                autoComplete="current-password"
+                {...register("currentPassword")}
+              />
             </FormField>
-            <FormField label="New Password" htmlFor="cp-new" required error={errors.newPassword?.message}>
+            <FormField
+              label="New Password"
+              htmlFor="cp-new"
+              required
+              error={errors.newPassword?.message}
+            >
               <PasswordInput id="cp-new" autoComplete="new-password" {...register("newPassword")} />
               <PasswordRuleChecklist value={watch("newPassword") ?? ""} />
             </FormField>
@@ -65,17 +93,24 @@ export function ChangePasswordPage({ session }: { session: Session }) {
               required
               error={errors.confirmPassword?.message}
             >
-              <PasswordInput id="cp-confirm" autoComplete="new-password" {...register("confirmPassword")} />
+              <PasswordInput
+                id="cp-confirm"
+                autoComplete="new-password"
+                {...register("confirmPassword")}
+              />
             </FormField>
             <Button type="submit" className="w-full" disabled={isSubmitting}>
-              {isSubmitting ? <Loader2 className="size-4 animate-spin" /> : <KeyRound className="size-4" />}
+              {isSubmitting ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <KeyRound className="size-4" />
+              )}
               {isSubmitting ? "Updating…" : "Update password"}
             </Button>
           </form>
           <p className="mt-5 border-t border-border pt-3 text-xs text-muted-foreground">
-            Demo only — the password policy (8+ characters, uppercase, number, special character)
-            matches the one used across Sign Up and Reset Password; no stored password is actually
-            secured here.
+            For security, changing your password signs you out of all active sessions. Sign in again
+            using your new password.
           </p>
         </CardContent>
       </Card>
