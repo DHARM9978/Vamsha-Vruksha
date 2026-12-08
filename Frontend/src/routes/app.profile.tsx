@@ -7,7 +7,7 @@ export const Route = createFileRoute("/app/profile")({
   head: () => ({
     meta: [
       { title: "Profile — Vamsha Vruksha" },
-      { name: "description", content: "Your account details. Email is read-only." },
+      { name: "description", content: "Manage your account profile and contact details." },
       { name: "robots", content: "noindex" },
     ],
   }),

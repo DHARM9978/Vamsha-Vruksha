@@ -451,7 +451,113 @@ const getAdminProfile = async (adminId) => {
 };
 
 // ======================================================
-// 4. CHANGE AUTHENTICATED ADMIN PASSWORD
+// 4. UPDATE AUTHENTICATED ADMIN PROFILE
+// ======================================================
+
+const updateAdminProfile = async ({
+  adminId,
+  userName,
+  phone,
+}) => {
+  const id = normalizeAdminId(adminId);
+  const normalizedName = normalizeName(userName);
+  const normalizedPhone = normalizePhone(phone);
+
+  if (normalizedName.length < 2 || normalizedName.length > 100) {
+    throw createError(
+      "Admin name must contain between 2 and 100 characters"
+    );
+  }
+
+  if (!/^[0-9]{10}$/.test(normalizedPhone)) {
+    throw createError(
+      "Admin mobile number must contain exactly 10 digits"
+    );
+  }
+
+  const connection = await db.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    // Lock and verify the authenticated Admin row. The ID always comes
+    // from req.user in the controller, never from the request body.
+    const [admins] = await connection.execute(
+      `SELECT
+         user_id,
+         role,
+         is_verified
+       FROM user_login
+       WHERE user_id = ?
+         AND role = 'Admin'
+       LIMIT 1
+       FOR UPDATE`,
+      [id]
+    );
+
+    if (admins.length === 0) {
+      throw createError("Admin account not found", 404);
+    }
+
+    if (Number(admins[0].is_verified) !== 1) {
+      throw createError("Admin account is not verified", 403);
+    }
+
+    // Do not allow one Admin to take another account's mobile number.
+    const [existingPhone] = await connection.execute(
+      `SELECT user_id
+       FROM user_login
+       WHERE user_phone_number = ?
+         AND user_id <> ?
+       LIMIT 1`,
+      [normalizedPhone, id]
+    );
+
+    if (existingPhone.length > 0) {
+      throw createError(
+        "Phone number is already registered",
+        409
+      );
+    }
+
+    // Explicitly update only the two permitted fields. Email, role,
+    // password and token_version are intentionally untouched.
+    await connection.execute(
+      `UPDATE user_login
+       SET user_name = ?,
+           user_phone_number = ?
+       WHERE user_id = ?
+         AND role = 'Admin'`,
+      [
+        normalizedName,
+        normalizedPhone,
+        id,
+      ]
+    );
+
+    await connection.commit();
+
+  } catch (error) {
+    await rollbackSafely(connection);
+
+    if (error.code === "ER_DUP_ENTRY") {
+      throw createError(
+        "Phone number is already registered",
+        409
+      );
+    }
+
+    throw error;
+
+  } finally {
+    connection.release();
+  }
+
+  return getAdminProfile(id);
+};
+
+// ======================================================
+// 5. CHANGE AUTHENTICATED ADMIN PASSWORD
 // ======================================================
 
 const changeAdminPassword = async ({
@@ -567,7 +673,7 @@ const changeAdminPassword = async ({
 };
 
 // ======================================================
-// 4. REQUEST ADMIN EMAIL CHANGE
+// 6. REQUEST ADMIN EMAIL CHANGE
 // ======================================================
 
 const requestAdminEmailChange = async ({
@@ -857,7 +963,7 @@ const requestAdminEmailChange = async ({
 };
 
 // ======================================================
-// 5. RESEND ADMIN EMAIL CHANGE OTP
+// 7. RESEND ADMIN EMAIL CHANGE OTP
 // ======================================================
 
 const resendAdminEmailChangeOtp = async (adminId) => {
@@ -1088,7 +1194,7 @@ const resendAdminEmailChangeOtp = async (adminId) => {
 };
 
 // ======================================================
-// 6. VERIFY ADMIN EMAIL CHANGE OTP
+// 8. VERIFY ADMIN EMAIL CHANGE OTP
 // ======================================================
 
 const verifyAdminEmailChangeOtp = async ({
@@ -1382,6 +1488,7 @@ module.exports = {
   loginAdmin,
   createAdmin,
   getAdminProfile,
+  updateAdminProfile,
   changeAdminPassword,
   requestAdminEmailChange,
   resendAdminEmailChangeOtp,

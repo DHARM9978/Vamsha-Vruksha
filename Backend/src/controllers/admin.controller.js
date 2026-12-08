@@ -116,7 +116,30 @@ const getAdminProfile = handle(async (req, res) => {
 });
 
 // ======================================================
-// 4. CHANGE AUTHENTICATED ADMIN PASSWORD
+// 4. UPDATE AUTHENTICATED ADMIN PROFILE
+// PUT /api/admin/me
+// ======================================================
+
+const updateAdminProfile = handle(async (req, res) => {
+  const admin = await adminService.updateAdminProfile({
+    adminId: req.user.userId,
+    userName: req.body?.userName,
+    phone: req.body?.phone,
+  });
+
+  setPrivateResponseHeaders(res);
+
+  return res.status(200).json({
+    success: true,
+    message: "Admin profile updated successfully",
+    data: {
+      admin: pickAdminProfile(admin),
+    },
+  });
+});
+
+// ======================================================
+// 5. CHANGE AUTHENTICATED ADMIN PASSWORD
 // PATCH /api/admin/change-password
 // ======================================================
 
@@ -137,7 +160,7 @@ const changeAdminPassword = handle(async (req, res) => {
 });
 
 // ======================================================
-// 4. REQUEST ADMIN EMAIL CHANGE
+// 6. REQUEST ADMIN EMAIL CHANGE
 // POST /api/admin/email-change/request
 // ======================================================
 
@@ -158,7 +181,7 @@ const requestAdminEmailChange = handle(async (req, res) => {
 });
 
 // ======================================================
-// 5. RESEND ADMIN EMAIL CHANGE OTP
+// 7. RESEND ADMIN EMAIL CHANGE OTP
 // POST /api/admin/email-change/resend
 // ======================================================
 
@@ -177,7 +200,7 @@ const resendAdminEmailChangeOtp = handle(async (req, res) => {
 });
 
 // ======================================================
-// 6. VERIFY ADMIN EMAIL CHANGE OTP
+// 8. VERIFY ADMIN EMAIL CHANGE OTP
 // POST /api/admin/email-change/verify
 // ======================================================
 
@@ -207,6 +230,7 @@ module.exports = {
   loginAdmin,
   createAdmin,
   getAdminProfile,
+  updateAdminProfile,
   changeAdminPassword,
   requestAdminEmailChange,
   resendAdminEmailChangeOtp,

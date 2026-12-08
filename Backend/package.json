@@ -15,7 +15,7 @@
     "auth:otp:cleanup": "node scripts/cleanupExpiredOtps.js",
     "test:account-lifecycle-policy": "node --test test/pendingAccountLifecyclePolicy.test.js",
     "auth:accounts:pending-report": "node scripts/reportPendingAccounts.js",
-    "test:all": "node --test test/familyAccessConnectionPool.test.js test/familyHeadAssignment.test.js test/personDeletion.test.js test/familyDeletion.test.js test/familyTreeTraversal.test.js test/dbMigrationManager.test.js test/authLifecycle.test.js test/authCookieSession.test.js test/otpCleanup.test.js test/pendingAccountLifecyclePolicy.test.js test/rateLimiter.test.js"
+    "test:all": "node --test test/familyAccessConnectionPool.test.js test/familyHeadAssignment.test.js test/personDeletion.test.js test/familyDeletion.test.js test/familyTreeTraversal.test.js test/dbMigrationManager.test.js test/authLifecycle.test.js test/authCookieSession.test.js test/otpCleanup.test.js test/pendingAccountLifecyclePolicy.test.js test/rateLimiter.test.js test/adminProfileUpdate.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

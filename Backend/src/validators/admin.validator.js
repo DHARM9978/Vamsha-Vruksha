@@ -341,6 +341,60 @@ const validateVerifyEmailChangeOtp = (req, res, next) => {
 
 
 // ======================================================
+// VALIDATE AUTHENTICATED ADMIN PROFILE UPDATE
+// PUT /api/admin/me
+// Only the Admin's own name and mobile number are editable.
+// ======================================================
+
+const validateUpdateAdminProfile = (req, res, next) => {
+  if (!validateBody(req, res)) {
+    return;
+  }
+
+  const allowedFields = new Set(["userName", "phone"]);
+  const unexpectedField = Object.keys(req.body).find(
+    (field) => !allowedFields.has(field)
+  );
+
+  if (unexpectedField) {
+    return reject(
+      res,
+      "Only the Admin name and mobile number can be updated"
+    );
+  }
+
+  const { userName, phone } = req.body;
+
+  if (
+    typeof userName !== "string" ||
+    userName.trim().length < MIN_NAME_LENGTH ||
+    userName.trim().length > MAX_NAME_LENGTH
+  ) {
+    return reject(
+      res,
+      `Admin name must contain between ${MIN_NAME_LENGTH} and ${MAX_NAME_LENGTH} characters`
+    );
+  }
+
+  // Admin creation and the frontend profile form both use a 10-digit
+  // Indian mobile number. Keep the update contract consistent.
+  if (
+    typeof phone !== "string" ||
+    !/^\d{10}$/.test(phone.trim())
+  ) {
+    return reject(
+      res,
+      "Admin mobile number must contain exactly 10 digits"
+    );
+  }
+
+  req.body.userName = userName.trim();
+  req.body.phone = phone.trim();
+
+  return next();
+};
+
+// ======================================================
 // VALIDATE AUTHENTICATED ADMIN PASSWORD CHANGE
 // PATCH /api/admin/change-password
 // ======================================================
@@ -393,5 +447,6 @@ module.exports = {
   validateRequestEmailChange,
   validateResendEmailChangeOtp,
   validateVerifyEmailChangeOtp,
+  validateUpdateAdminProfile,
   validateChangeAdminPassword,
 };

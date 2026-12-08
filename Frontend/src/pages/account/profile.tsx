@@ -41,12 +41,13 @@ interface BackendUser {
   email: string;
   phone: string | null;
   role: "Admin" | "User";
-  isVerified: boolean;
+  isVerified?: boolean;
   createdAt: string;
 }
 
-interface UserProfileResponse {
-  user: BackendUser;
+interface ProfileResponseData {
+  user?: BackendUser;
+  admin?: BackendUser;
 }
 
 type EmailChangeStep = "closed" | "request" | "verify";
@@ -55,17 +56,14 @@ type EmailChangeStep = "closed" | "request" | "verify";
 // MAP BACKEND USER TO FRONTEND SESSION
 // ======================================================
 
-function mapBackendUserToSession(
-  user: BackendUser,
-  currentSession: Session,
-): Session {
+function mapBackendUserToSession(user: BackendUser, signedInAt: string): Session {
   return {
-    ...currentSession,
     userId: String(user.userId),
     fullName: user.userName,
     email: user.email,
     mobile: user.phone ?? "",
     role: user.role === "Admin" ? "admin" : "user",
+    signedInAt,
   };
 }
 
@@ -156,24 +154,19 @@ export function ProfilePage({
 
     async function loadProfile() {
       try {
-        const response = await api.get<
-          ApiResponse<UserProfileResponse>
-        >("/users/me");
+        const profileEndpoint = session.role === "admin" ? "/admin/me" : "/users/me";
 
-        const user = response.data?.user;
+        const response = await api.get<ApiResponse<ProfileResponseData>>(profileEndpoint);
+
+        const user = session.role === "admin" ? response.data?.admin : response.data?.user;
 
         if (!user) {
-          throw new Error(
-            "The server did not return your profile."
-          );
+          throw new Error("The server did not return your profile.");
         }
 
         if (cancelled) return;
 
-        const updatedSession = mapBackendUserToSession(
-          user,
-          session,
-        );
+        const updatedSession = mapBackendUserToSession(user, session.signedInAt);
 
         onSessionChange(updatedSession);
 
@@ -205,7 +198,7 @@ export function ProfilePage({
       cancelled = true;
     };
 
-  }, [session.userId, onSessionChange, reset]);
+  }, [session.userId, session.role, session.signedInAt, onSessionChange, reset]);
 
   // ====================================================
   // OTP RESEND COUNTDOWN
@@ -242,28 +235,20 @@ export function ProfilePage({
 
   async function onSubmit(values: ProfileValues) {
     try {
-      const response = await api.put<
-        ApiResponse<UserProfileResponse>
-      >(
-        "/users/me",
-        {
-          userName: values.fullName.trim(),
-          phone: values.mobile.trim(),
-        }
-      );
+      const profileEndpoint = session.role === "admin" ? "/admin/me" : "/users/me";
 
-      const updatedUser = response.data?.user;
+      const response = await api.put<ApiResponse<ProfileResponseData>>(profileEndpoint, {
+        userName: values.fullName.trim(),
+        phone: values.mobile.trim(),
+      });
+
+      const updatedUser = session.role === "admin" ? response.data?.admin : response.data?.user;
 
       if (!updatedUser) {
-        throw new Error(
-          "The server did not return the updated profile."
-        );
+        throw new Error("The server did not return the updated profile.");
       }
 
-      const updatedSession = mapBackendUserToSession(
-        updatedUser,
-        session,
-      );
+      const updatedSession = mapBackendUserToSession(updatedUser, session.signedInAt);
 
       onSessionChange(updatedSession);
 

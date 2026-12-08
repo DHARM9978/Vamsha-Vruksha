@@ -1,4 +1,3 @@
-
 "use strict";
 
 const express = require("express");
@@ -16,6 +15,7 @@ const {
   validateRequestEmailChange,
   validateResendEmailChangeOtp,
   validateVerifyEmailChangeOtp,
+  validateUpdateAdminProfile,
   validateChangeAdminPassword,
 } = require("../validators/admin.validator");
 
@@ -130,6 +130,13 @@ router.use(authorizeRoles("Admin"));
 router.get(
   "/me",
   adminController.getAdminProfile
+);
+
+// Update only the authenticated Admin's own name and mobile number.
+router.put(
+  "/me",
+  validateUpdateAdminProfile,
+  adminController.updateAdminProfile
 );
 
 // ======================================================
