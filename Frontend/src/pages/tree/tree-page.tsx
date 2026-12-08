@@ -223,8 +223,11 @@ export function TreePage() {
 
   // When a person is selected from the graph, bring the explorer panel into
   // view. This is especially important after the graph exits fullscreen.
+  const hasSelectedPerson = Boolean(selectedPerson);
+  const selectedPersonId = selectedPerson?.personId;
+
   useEffect(() => {
-    if (!selectedPerson) return;
+    if (!hasSelectedPerson) return;
 
     const frame = window.requestAnimationFrame(() => {
       selectedPersonDetailsRef.current?.scrollIntoView({
@@ -234,7 +237,7 @@ export function TreePage() {
     });
 
     return () => window.cancelAnimationFrame(frame);
-  }, [selectedPerson?.personId]);
+  }, [hasSelectedPerson, selectedPersonId]);
 
   // Match the backend-selected tree starting person to its graph node ID.
   const rootId = useMemo(() => {

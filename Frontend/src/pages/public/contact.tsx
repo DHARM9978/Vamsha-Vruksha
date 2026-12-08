@@ -9,6 +9,7 @@ import { FormField } from "@/components/ui/form-field";
 import { FadeIn } from "@/components/ui/motion";
 import { Input } from "@/components/ui/input";
 import { contactSchema, type ContactValues } from "@/lib/schemas";
+import { api, type ApiResponse } from "@/lib/api-client";
 import { siteConfig } from "@/mocks/data";
 
 const DETAILS = [
@@ -17,12 +18,13 @@ const DETAILS = [
   { icon: Phone, label: "Phone", value: siteConfig.phone },
 ];
 
-/**
- * Frontend-demo contact form: validates and shows a success toast but does
- * NOT send an actual email — no email backend exists in the prototype.
- */
+interface ContactSubmissionResponse {
+  messageId: string;
+}
+
 export function ContactPage() {
-  const [sent, setSent] = useState(false);
+  const [savedMessageId, setSavedMessageId] = useState<string | null>(null);
+
   const {
     register,
     handleSubmit,
@@ -33,14 +35,41 @@ export function ContactPage() {
     defaultValues: { fullName: "", email: "", familyGothra: "", message: "" },
   });
 
-  async function onSubmit() {
-    await new Promise((r) => setTimeout(r, 500));
-    toast.success("Message received — thank you!", {
-      description: "Demo mode: no email was actually sent.",
-    });
-    setSent(true);
-    reset();
-    setTimeout(() => setSent(false), 4000);
+  async function onSubmit(values: ContactValues) {
+    setSavedMessageId(null);
+
+    try {
+      const response = await api.post<ApiResponse<ContactSubmissionResponse>>(
+        "/contact",
+        {
+          fullName: values.fullName,
+          email: values.email,
+          familyGothra: values.familyGothra ?? "",
+          message: values.message,
+        },
+        { auth: false },
+      );
+
+      const messageId = response.data?.messageId;
+      if (!response.success || !messageId || !/^\d+$/.test(messageId)) {
+        throw new Error(
+          response.message ||
+            "The server did not confirm that your message was saved.",
+        );
+      }
+
+      setSavedMessageId(messageId);
+      reset();
+      toast.success("Message saved successfully", {
+        description: `Your message has been stored. Reference ID: ${messageId}.`,
+      });
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Your message could not be saved. Please try again.",
+      );
+    }
   }
 
   return (
@@ -50,8 +79,8 @@ export function ContactPage() {
           Contact us
         </h1>
         <p className="mt-4 text-muted-foreground">
-          Questions about your family's records, a demo walkthrough, or feedback — we'd love to
-          hear from you.
+          Questions about your family's records, a demo walkthrough, or feedback
+          — we'd love to hear from you.
         </p>
       </FadeIn>
 
@@ -67,7 +96,9 @@ export function ContactPage() {
                   <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
                     {d.label}
                   </p>
-                  <p className="truncate text-sm font-semibold text-foreground">{d.value}</p>
+                  <p className="truncate text-sm font-semibold text-foreground">
+                    {d.value}
+                  </p>
                 </div>
               </CardContent>
             </Card>
@@ -77,12 +108,37 @@ export function ContactPage() {
         <FadeIn delay={0.08}>
           <Card className="shadow-soft">
             <CardContent className="p-6">
-              <form onSubmit={handleSubmit(onSubmit)} className="grid gap-4 sm:grid-cols-2" noValidate>
-                <FormField label="Full Name" htmlFor="contact-name" required error={errors.fullName?.message}>
-                  <Input id="contact-name" placeholder="Your name" {...register("fullName")} />
+              <form
+                onSubmit={handleSubmit(onSubmit)}
+                className="grid gap-4 sm:grid-cols-2"
+                noValidate
+              >
+                <FormField
+                  label="Full Name"
+                  htmlFor="contact-name"
+                  required
+                  error={errors.fullName?.message}
+                >
+                  <Input
+                    id="contact-name"
+                    placeholder="Your name"
+                    maxLength={100}
+                    {...register("fullName")}
+                  />
                 </FormField>
-                <FormField label="Email" htmlFor="contact-email" required error={errors.email?.message}>
-                  <Input id="contact-email" type="email" placeholder="name@example.com" {...register("email")} />
+                <FormField
+                  label="Email"
+                  htmlFor="contact-email"
+                  required
+                  error={errors.email?.message}
+                >
+                  <Input
+                    id="contact-email"
+                    type="email"
+                    placeholder="name@example.com"
+                    maxLength={150}
+                    {...register("email")}
+                  />
                 </FormField>
                 <FormField
                   label="Family / Gothra (optional)"
@@ -90,36 +146,52 @@ export function ContactPage() {
                   className="sm:col-span-2"
                   error={errors.familyGothra?.message}
                 >
-                  <Input id="contact-family" placeholder="e.g. Rao Family / Kashyapa" {...register("familyGothra")} />
+                  <Input
+                    id="contact-family"
+                    placeholder="e.g. Rao Family / Kashyapa"
+                    maxLength={150}
+                    {...register("familyGothra")}
+                  />
                 </FormField>
-                <FormField label="Message" htmlFor="contact-message" required className="sm:col-span-2" error={errors.message?.message}>
+                <FormField
+                  label="Message"
+                  htmlFor="contact-message"
+                  required
+                  className="sm:col-span-2"
+                  error={errors.message?.message}
+                >
                   <textarea
                     id="contact-message"
                     rows={5}
+                    maxLength={5000}
                     placeholder="How can we help?"
                     className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm transition-shadow placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     {...register("message")}
                   />
                 </FormField>
-                <div className="sm:col-span-2 flex items-center gap-3">
+                <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
                   <Button type="submit" disabled={isSubmitting}>
                     {isSubmitting ? (
                       <Loader2 className="size-4 animate-spin" />
                     ) : (
                       <Send className="size-4" />
                     )}
-                    {isSubmitting ? "Sending…" : "Send message"}
+                    {isSubmitting ? "Saving…" : "Send message"}
                   </Button>
-                  {sent && (
-                    <p className="text-sm font-medium text-success" role="status">
-                      Thank you — your message was recorded in demo mode.
+                  {savedMessageId && (
+                    <p
+                      className="text-sm font-medium text-success"
+                      role="status"
+                    >
+                      Your message is saved. Reference ID: {savedMessageId}
                     </p>
                   )}
                 </div>
               </form>
               <p className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground">
-                Demo mode — this form validates input and shows feedback, but does not send an
-                actual email.
+                Contact messages are stored in the Vamsha Vruksha database. Do
+                not include passwords, verification codes, or other sensitive
+                account information.
               </p>
             </CardContent>
           </Card>

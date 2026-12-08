@@ -9,13 +9,15 @@
     "test:tree": "node --test test/familyTreeTraversal.test.js",
     "db:migrate:status": "node scripts/dbMigrate.js status",
     "db:migrate:baseline": "node scripts/dbMigrate.js baseline",
+    "db:migrate:adopt": "node scripts/dbMigrate.js adopt",
     "db:migrate:up": "node scripts/dbMigrate.js up",
-    "test:db-migrations": "node --test test/dbMigrationManager.test.js",
+    "test:db-migrations": "node --test test/dbMigrationManager.test.js test/dbMigrationAdoption.test.js",
     "test:auth-lifecycle": "node --test test/authLifecycle.test.js test/authCookieSession.test.js test/otpCleanup.test.js",
     "auth:otp:cleanup": "node scripts/cleanupExpiredOtps.js",
     "test:account-lifecycle-policy": "node --test test/pendingAccountLifecyclePolicy.test.js",
     "auth:accounts:pending-report": "node scripts/reportPendingAccounts.js",
-    "test:all": "node --test test/familyAccessConnectionPool.test.js test/familyHeadAssignment.test.js test/personDeletion.test.js test/familyDeletion.test.js test/familyTreeTraversal.test.js test/dbMigrationManager.test.js test/authLifecycle.test.js test/authCookieSession.test.js test/otpCleanup.test.js test/pendingAccountLifecyclePolicy.test.js test/rateLimiter.test.js test/adminProfileUpdate.test.js"
+    "test:all": "node --test test/familyAccessConnectionPool.test.js test/familyHeadAssignment.test.js test/personDeletion.test.js test/familyDeletion.test.js test/familyTreeTraversal.test.js test/dbMigrationManager.test.js test/authLifecycle.test.js test/authCookieSession.test.js test/otpCleanup.test.js test/pendingAccountLifecyclePolicy.test.js test/rateLimiter.test.js test/adminProfileUpdate.test.js test/contact.test.js test/dbMigrationAdoption.test.js",
+    "test:contact": "node --test test/contact.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

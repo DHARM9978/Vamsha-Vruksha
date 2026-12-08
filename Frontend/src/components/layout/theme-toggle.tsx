@@ -1,9 +1,11 @@
 import { Moon, Sun } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
-import { useTheme } from "@/lib/theme";
+import { useTheme } from "@/lib/theme-context";
 
 export function ThemeToggle({ className }: { className?: string }) {
   const { theme, toggle } = useTheme();
+
   return (
     <Button
       variant="ghost"

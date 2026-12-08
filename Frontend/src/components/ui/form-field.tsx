@@ -107,6 +107,6 @@ export function PasswordRuleChecklist({ value }: { value: string }) {
   );
 }
 
-export function passwordValid(value: string) {
+function passwordValid(value: string) {
   return PASSWORD_RULES.every((rule) => rule.test(value));
 }

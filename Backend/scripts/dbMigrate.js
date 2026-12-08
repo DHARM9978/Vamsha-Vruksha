@@ -353,6 +353,90 @@ async function runBaseline(connection, databaseName, migrations, suppliedName) {
   }
 }
 
+
+async function runAdopt(connection, databaseName, migrations, migrationId, suppliedName) {
+  assertDatabaseConfirmation(databaseName, suppliedName);
+  if (!migrationId || typeof migrationId !== "string") {
+    throw new Error("The adopt command requires --migration-id <migration_id>.");
+  }
+
+  const targetIndex = migrations.findIndex((migration) => migration.id === migrationId);
+  if (targetIndex < 0) {
+    throw new Error(`Unknown migration ID ${migrationId}. No database changes were made.`);
+  }
+
+  await acquireLock(connection);
+  try {
+    // Adoption changes only the migration ledger. It must never create the
+    // ledger implicitly or execute the migration's DDL statement.
+    const ledgerExists = await tableExists(connection, databaseName, LEDGER_TABLE);
+    if (!ledgerExists) {
+      throw new Error("Migration ledger is not initialized. Run the approved existing-database baseline procedure first.");
+    }
+    await verifyTableSchema(connection, databaseName, LEDGER_SPEC);
+
+    const ledgerRows = await readLedger(connection);
+    const knownIds = new Set(migrations.map((item) => item.id));
+    const unknown = ledgerRows.filter((row) => !knownIds.has(row.migration_id));
+    if (unknown.length) {
+      throw new Error(`Ledger contains migration IDs not present in this source tree: ${unknown.map((row) => row.migration_id).join(", ")}`);
+    }
+    const ledger = new Map(ledgerRows.map((row) => [row.migration_id, row]));
+
+    // Do not adopt a later migration while any earlier source migration is
+    // missing, checksum-mismatched, or structurally unverified.
+    for (const migration of migrations.slice(0, targetIndex)) {
+      const recorded = ledger.get(migration.id);
+      if (!recorded) {
+        throw new Error(`Cannot adopt ${migrationId}: earlier migration ${migration.id} is not recorded.`);
+      }
+      if (recorded.checksum !== migration.checksum) {
+        throw new Error(`Cannot adopt ${migrationId}: checksum mismatch for earlier migration ${migration.id}.`);
+      }
+      await verifyTableSchema(connection, databaseName, migration.spec);
+    }
+
+    const existingRecord = ledger.get(migrationId);
+    const targetMigration = migrations[targetIndex];
+    if (existingRecord) {
+      if (existingRecord.checksum !== targetMigration.checksum) {
+        throw new Error(`Checksum mismatch for recorded migration ${migrationId}. No history was overwritten.`);
+      }
+      await verifyTableSchema(connection, databaseName, targetMigration.spec);
+      console.log(`Already recorded and verified: ${migrationId} (${existingRecord.execution_type}).`);
+      return;
+    }
+
+    const targetExists = await tableExists(connection, databaseName, targetMigration.spec.table);
+    if (!targetExists) {
+      throw new Error(`Cannot adopt ${migrationId}: table ${targetMigration.spec.table} does not exist. Use the normal up command after review.`);
+    }
+
+    // Exact target verification is mandatory before recording adoption.
+    // This detects column, type, nullability, default, index, engine, and
+    // collation differences. No CREATE/ALTER/DROP statement is executed.
+    await verifyTableSchema(connection, databaseName, targetMigration.spec);
+
+    await connection.beginTransaction();
+    try {
+      await connection.execute(
+        `INSERT INTO schema_migrations (migration_id, checksum, execution_type)
+         VALUES (?, ?, ?)`,
+        [targetMigration.id, targetMigration.checksum, BASELINED],
+      );
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    }
+
+    console.log(`Adopted existing table ${targetMigration.spec.table} and recorded ${migrationId} as ${BASELINED}.`);
+    console.log("No application table DDL was executed; only the schema_migrations ledger was updated.");
+  } finally {
+    await releaseLock(connection);
+  }
+}
+
 async function runUp(connection, databaseName, migrations, suppliedName) {
   assertDatabaseConfirmation(databaseName, suppliedName);
   await acquireLock(connection);
@@ -438,18 +522,30 @@ async function runUp(connection, databaseName, migrations, suppliedName) {
 function parseArguments(argv) {
   const [command, ...rest] = argv;
   let confirmDatabase = null;
+  let migrationId = null;
   for (let index = 0; index < rest.length; index += 1) {
     if (rest[index] === "--confirm-database") {
       confirmDatabase = rest[index + 1] || null;
+      index += 1;
+    } else if (rest[index] === "--migration-id") {
+      migrationId = rest[index + 1] || null;
       index += 1;
     } else {
       throw new Error(`Unknown argument: ${rest[index]}`);
     }
   }
-  if (!["status", "baseline", "up"].includes(command)) {
-    throw new Error("Usage: node scripts/dbMigrate.js <status|baseline|up> [--confirm-database DB_NAME]");
+  if (!["status", "baseline", "up", "adopt"].includes(command)) {
+    throw new Error("Usage: node scripts/dbMigrate.js <status|baseline|up|adopt> [--migration-id MIGRATION_ID] [--confirm-database DB_NAME]");
   }
-  return { command, confirmDatabase };
+  if (command === "adopt" && !/^\d{12}_[a-z0-9_]+$/i.test(migrationId || "")) {
+    throw new Error("The adopt command requires a valid --migration-id MIGRATION_ID.");
+  }
+  if (command !== "adopt" && migrationId !== null) {
+    throw new Error("--migration-id is only valid with the adopt command.");
+  }
+  const result = { command, confirmDatabase };
+  if (migrationId !== null) result.migrationId = migrationId;
+  return result;
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -488,6 +584,8 @@ async function main(argv = process.argv.slice(2)) {
       await runBaseline(connection, databaseName, migrations, args.confirmDatabase);
     } else if (args.command === "up") {
       await runUp(connection, databaseName, migrations, args.confirmDatabase);
+    } else if (args.command === "adopt") {
+      await runAdopt(connection, databaseName, migrations, args.migrationId, args.confirmDatabase);
     }
   } finally {
     await connection.end();
@@ -515,6 +613,7 @@ module.exports = {
   assertDatabaseConfirmation,
   runUp,
   runBaseline,
+  runAdopt,
   RUNNER_VERSION,
   LEDGER_TABLE,
   BASELINE_MIGRATION_IDS,

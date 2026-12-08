@@ -1,6 +1,6 @@
 "use strict";
 
-// Exact schema expectations for the three Phase 3E audit-table migrations.
+// Exact schema expectations for every managed migration.
 // These checks are used before adopting an existing database and after applying
 // a migration. Do not weaken these checks merely to make a migration pass.
 
@@ -110,6 +110,23 @@ const MIGRATION_SPECS = {
       Person_Id: ["person_id"],
       Related_Person_Id: ["related_person_id"],
       uq_family_relation_person_pair: ["person_id", "related_person_id"],
+    },
+  },
+  "202612080001_phase5a_contact_messages": {
+    table: "contact_messages",
+    precondition: { type: "TABLE_ABSENT" },
+    uniqueIndexes: ["PRIMARY"],
+    columns: [
+      ["message_id", "bigint unsigned", "NO", null, "auto_increment"],
+      ["full_name", "varchar(100)", "NO", null, ""],
+      ["email", "varchar(150)", "NO", null, ""],
+      ["family_gothra", "varchar(150)", "YES", null, ""],
+      ["message", "text", "NO", null, ""],
+      ["created_at", "timestamp", "NO", "CURRENT_TIMESTAMP", ""],
+    ],
+    indexes: {
+      PRIMARY: ["message_id"],
+      idx_contact_messages_created_at: ["created_at"],
     },
   },
 };

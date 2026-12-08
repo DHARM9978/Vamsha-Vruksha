@@ -1,12 +1,8 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
-export type Theme = "light" | "dark";
+import { applyTheme, ThemeContext, type Theme } from "@/lib/theme-context";
 
 const STORAGE_KEY = "vv.theme";
-
-export function applyTheme(theme: Theme) {
-  document.documentElement.classList.toggle("dark", theme === "dark");
-}
 
 /**
  * ThemeProvider — the single source of theme truth. All components read the
@@ -22,6 +18,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     applyTheme(theme);
+
     try {
       localStorage.setItem(STORAGE_KEY, theme);
     } catch {
@@ -29,17 +26,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [theme]);
 
-  const value = { theme, toggle: () => setTheme((t) => (t === "dark" ? "light" : "dark")) };
+  const value = {
+    theme,
+    toggle: () => setTheme((current) => (current === "dark" ? "light" : "dark")),
+  };
+
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
-}
-
-interface ThemeContextValue {
-  theme: Theme;
-  toggle: () => void;
-}
-
-const ThemeContext = createContext<ThemeContextValue>({ theme: "light", toggle: () => {} });
-
-export function useTheme() {
-  return useContext(ThemeContext);
 }

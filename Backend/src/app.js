@@ -27,6 +27,7 @@ const familyDetailsRoutes = require("./routes/familyDetails.routes");
 const masterDataRoutes = require("./routes/masterData.routes");
 const overviewRoutes = require("./routes/overview.routes");
 const searchRoutes = require("./routes/search.routes");
+const contactRoutes = require("./routes/contact.routes");
 
 const app = express();
 
@@ -242,6 +243,7 @@ app.get("/api", (req, res) => {
       familyDetails: "/api/families/:familyId/details",
       overview: "/api/overview",
       search: "/api/search",
+      contact: "/api/contact",
     },
   });
 });
@@ -249,6 +251,9 @@ app.get("/api", (req, res) => {
 // ======================================================
 // 7. API ROUTES
 // ======================================================
+
+// Public contact submissions are stored in MySQL and do not require login.
+app.use("/api/contact", contactRoutes);
 
 // Public authentication endpoints are selectively rate-limited.
 // Protected endpoints apply authenticate inside their route files.
@@ -281,7 +286,6 @@ app.use("/api", familyDetailsRoutes);
 
 // Master data, overview and search endpoints.
 app.use("/api/masters", masterDataRoutes);
-app.use("/api/overview", overviewRoutes);
 app.use("/api/search", searchRoutes);
 
 // ======================================================

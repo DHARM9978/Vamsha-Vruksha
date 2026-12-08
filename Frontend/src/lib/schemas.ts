@@ -39,7 +39,7 @@ export const loginSchema = z.object({
       (value) =>
         z.string().email().safeParse(value).success ||
         /^[6-9]\d{9}$/.test(value),
-      "Enter a valid email or 10-digit mobile number"
+      "Enter a valid email or 10-digit mobile number",
     ),
   password: z.string().min(1, "Password is required"),
 });
@@ -69,17 +69,27 @@ export const signupSchema = z
 export type SignupValues = z.infer<typeof signupSchema>;
 
 export const contactSchema = z.object({
-  fullName: z.string().trim().min(2, "Enter your full name"),
+  fullName: z
+    .string()
+    .trim()
+    .min(2, "Enter your full name")
+    .max(100, "Name must not exceed 100 characters"),
   email: z
     .string()
     .trim()
     .min(1, "Email is required")
+    .max(150, "Email must not exceed 150 characters")
     .email("Enter a valid email"),
-  familyGothra: z.string().trim().optional(),
+  familyGothra: z
+    .string()
+    .trim()
+    .max(150, "Family / Gothra must not exceed 150 characters")
+    .optional(),
   message: z
     .string()
     .trim()
-    .min(10, "Tell us a little more (at least 10 characters)"),
+    .min(10, "Tell us a little more (at least 10 characters)")
+    .max(5000, "Message must not exceed 5000 characters"),
 });
 
 export type ContactValues = z.infer<typeof contactSchema>;
@@ -133,13 +143,12 @@ export const familySchema = z.object({
     .optional()
     .refine(
       (value) => !value || /^\d+$/.test(value),
-      "Reference ID must contain numbers only"
+      "Reference ID must contain numbers only",
     )
     .refine(
       (value) =>
-        !value ||
-        (Number.isSafeInteger(Number(value)) && Number(value) > 0),
-      "Reference ID must be a positive whole number"
+        !value || (Number.isSafeInteger(Number(value)) && Number(value) > 0),
+      "Reference ID must be a positive whole number",
     ),
   nativePlace: z.string().trim().optional(),
 });
@@ -159,23 +168,20 @@ export const personSchema = z.object({
     .string()
     .trim()
     .optional()
-    .refine(
-      (value) => {
-        if (!value) return true;
-        if (!/^\+?[0-9][0-9\s().-]*$/.test(value)) return false;
+    .refine((value) => {
+      if (!value) return true;
+      if (!/^\+?[0-9][0-9\s().-]*$/.test(value)) return false;
 
-        const digitCount = value.replace(/\D/g, "").length;
-        return digitCount >= 6 && digitCount <= 15;
-      },
-      "Enter a valid phone number containing 6–15 digits"
-    ),
+      const digitCount = value.replace(/\D/g, "").length;
+      return digitCount >= 6 && digitCount <= 15;
+    }, "Enter a valid phone number containing 6–15 digits"),
   mobile: z
     .string()
     .trim()
     .optional()
     .refine(
       (v) => !v || /^[6-9]\d{9}$/.test(v),
-      "Enter a valid 10-digit Indian mobile number starting with 6–9"
+      "Enter a valid 10-digit Indian mobile number starting with 6–9",
     ),
   email: z
     .string()
@@ -183,7 +189,7 @@ export const personSchema = z.object({
     .optional()
     .refine(
       (v) => !v || z.string().email().safeParse(v).success,
-      "Enter a valid email"
+      "Enter a valid email",
     ),
   originalNative: z.string().trim().optional(),
   currentAddress: z.string().trim().optional(),

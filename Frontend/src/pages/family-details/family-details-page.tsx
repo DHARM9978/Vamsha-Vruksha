@@ -1057,8 +1057,18 @@ export function FamilyDetailsPage() {
       // during server-side rendering.
       const { default: html2pdf } = await import("html2pdf.js");
 
-      const safeFamilyName = (family.familyName || "family-details")
-        .replace(/[<>:"/\\|?*\u0000-\u001F]/g, "-")
+      const safeFamilyName = Array.from(family.familyName || "family-details")
+        .map((character) => {
+          const codePoint = character.codePointAt(0) ?? 0;
+
+          const isInvalidCharacter =
+            codePoint <= 0x1f ||
+            character === "/" ||
+            /[<>:"\\|?*]/.test(character);
+
+          return isInvalidCharacter ? "-" : character;
+        })
+        .join("")
         .replace(/\s+/g, "-")
         .replace(/-+/g, "-")
         .replace(/^-|-$/g, "")

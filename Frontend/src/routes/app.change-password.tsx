@@ -1,12 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
+
 import { ChangePasswordPage } from "@/pages/account/change-password";
-import { useAppSession } from "@/lib/app-session";
+import { useAppSession } from "@/lib/app-session-context";
+
+function ChangePasswordRoute() {
+  const { session } = useAppSession();
+
+  return <ChangePasswordPage session={session} />;
+}
 
 export const Route = createFileRoute("/app/change-password")({
-  component: () => {
-    const { session } = useAppSession();
-    return <ChangePasswordPage session={session} />;
-  },
+  component: ChangePasswordRoute,
   head: () => ({
     meta: [
       { title: "Change Password — Vamsha Vruksha" },

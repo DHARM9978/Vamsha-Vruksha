@@ -35,8 +35,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { DemoModeBanner } from "@/components/layout/demo-mode-banner";
-import { useTheme } from "@/lib/theme";
+import { useTheme } from "@/lib/theme-context";
 import { cn } from "@/lib/utils";
 import { signOut } from "@/services/auth";
 import type { Role, Session } from "@/types";
@@ -53,7 +52,7 @@ interface NavGroup {
   items: NavItem[];
 }
 
-export const NAV_GROUPS: NavGroup[] = [
+const NAV_GROUPS: NavGroup[] = [
   {
     title: "Overview",
     items: [{ label: "Overview", to: "/app", icon: LayoutDashboard }],
@@ -104,7 +103,12 @@ export const NAV_GROUPS: NavGroup[] = [
     title: "Users",
     items: [
       { label: "Add Admin/User", to: "/app/users/new", icon: Users, adminOnly: true },
-      { label: "Family Account Links", to: "/app/users/family-links", icon: Users, adminOnly: true },
+      {
+        label: "Family Account Links",
+        to: "/app/users/family-links",
+        icon: Users,
+        adminOnly: true,
+      },
     ],
   },
 ];
@@ -115,9 +119,11 @@ function isActive(pathname: string, item: NavItem) {
   if (item.to === "/app") {
     return pathname === "/app" || pathname === "/app/";
   }
+
   if (item.to.startsWith(MASTER_PATH_PREFIX)) {
     return pathname === item.to;
   }
+
   return pathname === item.to || pathname.startsWith(item.to + "/");
 }
 
@@ -135,14 +141,9 @@ function NavLinks({
   const role: Role = session.role;
 
   return (
-    <nav
-      aria-label="Application"
-      className="vv-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4"
-    >
+    <nav aria-label="Application" className="vv-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4">
       {NAV_GROUPS.map((group) => {
-        const items = group.items.filter(
-          (i) => !i.adminOnly || role === "admin"
-        );
+        const items = group.items.filter((i) => !i.adminOnly || role === "admin");
 
         if (items.length === 0) return null;
 
@@ -173,13 +174,8 @@ function NavLinks({
                         collapsed && "justify-center px-0",
                       )}
                     >
-                      <item.icon
-                        className="size-[17px] shrink-0"
-                        aria-hidden="true"
-                      />
-                      {!collapsed && (
-                        <span className="truncate">{item.label}</span>
-                      )}
+                      <item.icon className="size-[17px] shrink-0" aria-hidden="true" />
+                      {!collapsed && <span className="truncate">{item.label}</span>}
                     </Link>
                   </li>
                 );
@@ -207,19 +203,11 @@ function SidebarBrand({ collapsed }: { collapsed: boolean }) {
     <div
       className={cn(
         "flex h-16 items-center border-b border-border px-4",
-        collapsed && "justify-center px-0"
+        collapsed && "justify-center px-0",
       )}
     >
-      <Link
-        to="/app"
-        className="text-foreground"
-        aria-label="Vamsha Vruksha overview"
-      >
-        {collapsed ? (
-          <Logo compact markClassName="size-10 rounded-xl" />
-        ) : (
-          <Logo />
-        )}
+      <Link to="/app" className="text-foreground" aria-label="Vamsha Vruksha overview">
+        {collapsed ? <Logo compact markClassName="size-10 rounded-xl" /> : <Logo />}
       </Link>
     </div>
   );
@@ -256,10 +244,7 @@ export function AppShell({
       const next = !c;
 
       try {
-        localStorage.setItem(
-          "vv.sidebar",
-          next ? "collapsed" : "expanded"
-        );
+        localStorage.setItem("vv.sidebar", next ? "collapsed" : "expanded");
       } catch {
         /* ignore */
       }
@@ -290,9 +275,7 @@ export function AppShell({
 
   const pageTitle = useMemo(() => {
     for (const group of NAV_GROUPS) {
-      const match = group.items.find((i) =>
-        isActive(pathname, i)
-      );
+      const match = group.items.find((i) => isActive(pathname, i));
 
       if (match) return match.label;
     }
@@ -327,19 +310,13 @@ export function AppShell({
       >
         <SidebarBrand collapsed={collapsed} />
 
-        <NavLinks
-          session={session}
-          pathname={pathname}
-          collapsed={collapsed}
-        />
+        <NavLinks session={session} pathname={pathname} collapsed={collapsed} />
 
         <div className="border-t border-border p-3">
           <button
             onClick={toggleCollapsed}
             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-[13px] font-semibold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            aria-label={
-              collapsed ? "Expand sidebar" : "Collapse sidebar"
-            }
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           >
             {collapsed ? (
               <ChevronsRight className="size-4" />
@@ -396,8 +373,6 @@ export function AppShell({
             <h2 className="truncate text-sm font-bold tracking-tight text-foreground sm:text-base">
               {pageTitle}
             </h2>
-
-            <DemoModeBanner />
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -405,11 +380,7 @@ export function AppShell({
               variant="ghost"
               size="icon"
               onClick={toggle}
-              aria-label={
-                theme === "dark"
-                  ? "Switch to light theme"
-                  : "Switch to dark theme"
-              }
+              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
             >
               {theme === "dark" ? (
                 <Sun className="size-[18px]" />
@@ -439,9 +410,7 @@ export function AppShell({
               <DropdownMenuContent align="end" className="w-60">
                 <DropdownMenuLabel>
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-sm font-semibold">
-                      {session.fullName}
-                    </span>
+                    <span className="text-sm font-semibold">{session.fullName}</span>
 
                     <span className="truncate text-xs font-normal text-muted-foreground">
                       {session.email}
@@ -458,9 +427,7 @@ export function AppShell({
                 </DropdownMenuItem>
 
                 <DropdownMenuItem asChild>
-                  <Link to="/app/change-password">
-                    Change Password
-                  </Link>
+                  <Link to="/app/change-password">Change Password</Link>
                 </DropdownMenuItem>
 
                 <DropdownMenuSeparator />
