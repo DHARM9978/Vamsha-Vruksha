@@ -1,5 +1,6 @@
+
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
   ChevronsLeft,
@@ -10,6 +11,7 @@ import {
   LayoutDashboard,
   Leaf,
   LogOut,
+  Mail,
   Menu,
   Moon,
   Network,
@@ -24,7 +26,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Logo } from "@/components/layout/logo";
-import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -38,6 +39,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useTheme } from "@/lib/theme-context";
 import { cn } from "@/lib/utils";
 import { signOut } from "@/services/auth";
+import { api, type ApiResponse } from "@/lib/api-client";
 import type { Role, Session } from "@/types";
 
 interface NavItem {
@@ -111,6 +113,17 @@ const NAV_GROUPS: NavGroup[] = [
       },
     ],
   },
+  {
+    title: "Communications",
+    items: [
+      {
+        label: "Contact Inbox",
+        to: "/app/contact-messages",
+        icon: Mail,
+        adminOnly: true,
+      },
+    ],
+  },
 ];
 
 const MASTER_PATH_PREFIX = "/app/masters/";
@@ -131,17 +144,22 @@ function NavLinks({
   session,
   pathname,
   collapsed,
+  unreadContactCount,
   onNavigate,
 }: {
   session: Session;
   pathname: string;
   collapsed: boolean;
+  unreadContactCount: number;
   onNavigate?: () => void;
 }) {
   const role: Role = session.role;
 
   return (
-    <nav aria-label="Application" className="vv-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4">
+    <nav
+      aria-label="Application"
+      className="vv-scroll flex-1 space-y-5 overflow-y-auto px-3 py-4"
+    >
       {NAV_GROUPS.map((group) => {
         const items = group.items.filter((i) => !i.adminOnly || role === "admin");
 
@@ -174,8 +192,23 @@ function NavLinks({
                         collapsed && "justify-center px-0",
                       )}
                     >
-                      <item.icon className="size-[17px] shrink-0" aria-hidden="true" />
+                      <item.icon
+                        className="size-[17px] shrink-0"
+                        aria-hidden="true"
+                      />
+
                       {!collapsed && <span className="truncate">{item.label}</span>}
+
+                      {!collapsed &&
+                        item.to === "/app/contact-messages" &&
+                        unreadContactCount > 0 && (
+                          <span
+                            className="ml-auto rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold tabular-nums text-primary"
+                            aria-label={`${unreadContactCount} unread contact messages`}
+                          >
+                            {unreadContactCount > 99 ? "99+" : unreadContactCount}
+                          </span>
+                        )}
                     </Link>
                   </li>
                 );
@@ -207,7 +240,11 @@ function SidebarBrand({ collapsed }: { collapsed: boolean }) {
       )}
     >
       <Link to="/app" className="text-foreground" aria-label="Vamsha Vruksha overview">
-        {collapsed ? <Logo compact markClassName="size-10 rounded-xl" /> : <Logo />}
+        {collapsed ? (
+          <Logo compact markClassName="size-10 rounded-xl" />
+        ) : (
+          <Logo />
+        )}
       </Link>
     </div>
   );
@@ -222,13 +259,49 @@ export function AppShell({
   outletContext?: unknown;
 }) {
   const navigate = useNavigate();
+
   const pathname = useRouterState({
     select: (s) => s.location.pathname,
   });
+
   const { theme, toggle } = useTheme();
 
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [unreadContactCount, setUnreadContactCount] = useState(0);
+
+  useEffect(() => {
+    if (session.role !== "admin") {
+      setUnreadContactCount(0);
+      return;
+    }
+
+    let active = true;
+
+    const refreshUnreadCount = () => {
+      void api
+        .get<ApiResponse<{ unreadCount: number }>>(
+          "/admin/contact-messages/unread-count",
+        )
+        .then((response) => {
+          if (active && response.success && response.data) {
+            setUnreadContactCount(response.data.unreadCount);
+          }
+        })
+        .catch(() => {
+          // The inbox remains usable if the navigation count cannot be loaded.
+        });
+    };
+
+    refreshUnreadCount();
+
+    window.addEventListener("contact-messages-updated", refreshUnreadCount);
+
+    return () => {
+      active = false;
+      window.removeEventListener("contact-messages-updated", refreshUnreadCount);
+    };
+  }, [session.role]);
 
   // Load the saved sidebar state once on the client.
   useEffect(() => {
@@ -310,7 +383,12 @@ export function AppShell({
       >
         <SidebarBrand collapsed={collapsed} />
 
-        <NavLinks session={session} pathname={pathname} collapsed={collapsed} />
+        <NavLinks
+          session={session}
+          pathname={pathname}
+          collapsed={collapsed}
+          unreadContactCount={unreadContactCount}
+        />
 
         <div className="border-t border-border p-3">
           <button
@@ -350,6 +428,7 @@ export function AppShell({
               session={session}
               pathname={pathname}
               collapsed={false}
+              unreadContactCount={unreadContactCount}
               onNavigate={() => setDrawerOpen(false)}
             />
           </div>
@@ -380,7 +459,11 @@ export function AppShell({
               variant="ghost"
               size="icon"
               onClick={toggle}
-              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              aria-label={
+                theme === "dark"
+                  ? "Switch to light theme"
+                  : "Switch to dark theme"
+              }
             >
               {theme === "dark" ? (
                 <Sun className="size-[18px]" />
@@ -410,7 +493,9 @@ export function AppShell({
               <DropdownMenuContent align="end" className="w-60">
                 <DropdownMenuLabel>
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-sm font-semibold">{session.fullName}</span>
+                    <span className="text-sm font-semibold">
+                      {session.fullName}
+                    </span>
 
                     <span className="truncate text-xs font-normal text-muted-foreground">
                       {session.email}

@@ -160,6 +160,80 @@ async function verifyTableSchema(connection, databaseName, spec) {
     }
   }
 
+
+  if (spec.foreignKeys) {
+    const [foreignKeyRows] = await connection.query(
+      `SELECT kcu.CONSTRAINT_NAME, kcu.COLUMN_NAME,
+              kcu.REFERENCED_TABLE_NAME, kcu.REFERENCED_COLUMN_NAME,
+              rc.UPDATE_RULE, rc.DELETE_RULE
+         FROM information_schema.KEY_COLUMN_USAGE kcu
+         JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+           ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+          AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+        WHERE kcu.TABLE_SCHEMA = ?
+          AND kcu.TABLE_NAME = ?
+          AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+        ORDER BY kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION`,
+      [databaseName, spec.table],
+    );
+
+    const actualForeignKeys = {};
+
+    for (const row of foreignKeyRows) {
+      const name = String(row.CONSTRAINT_NAME);
+
+      if (!actualForeignKeys[name]) {
+        actualForeignKeys[name] = {
+          columns: [],
+          referencedTable: String(row.REFERENCED_TABLE_NAME),
+          referencedColumns: [],
+          onUpdate: String(row.UPDATE_RULE).toUpperCase(),
+          onDelete: String(row.DELETE_RULE).toUpperCase(),
+        };
+      }
+
+      actualForeignKeys[name].columns.push(
+        String(row.COLUMN_NAME).toLowerCase()
+      );
+
+      actualForeignKeys[name].referencedColumns.push(
+        String(row.REFERENCED_COLUMN_NAME).toLowerCase()
+      );
+    }
+
+    const actualForeignKeyNames = Object.keys(actualForeignKeys).sort();
+    const expectedForeignKeyNames = Object.keys(spec.foreignKeys).sort();
+
+    if (
+      JSON.stringify(actualForeignKeyNames) !==
+      JSON.stringify(expectedForeignKeyNames)
+    ) {
+      throw new Error(
+        `Foreign key names on ${spec.table} do not match the migration definition.`
+      );
+    }
+
+    for (const name of expectedForeignKeyNames) {
+      const expected = spec.foreignKeys[name];
+      const actual = actualForeignKeys[name];
+
+      if (
+        JSON.stringify(actual.columns) !==
+          JSON.stringify(expected.columns) ||
+        actual.referencedTable !== expected.referencedTable ||
+        JSON.stringify(actual.referencedColumns) !==
+          JSON.stringify(expected.referencedColumns) ||
+        actual.onUpdate !== expected.onUpdate ||
+        actual.onDelete !== expected.onDelete
+      ) {
+        throw new Error(
+          `Foreign key ${name} on ${spec.table} does not match the migration definition.`
+        );
+      }
+    }
+  }
+
+
   return true;
 }
 

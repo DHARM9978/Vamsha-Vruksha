@@ -19,6 +19,7 @@ import { Route as PublicLoginRouteImport } from './routes/_public.login'
 import { Route as PublicSignupRouteImport } from './routes/_public.signup'
 import { Route as AppIndexRouteImport } from './routes/app.index'
 import { Route as AppChangePasswordRouteImport } from './routes/app.change-password'
+import { Route as AppContactMessagesRouteImport } from './routes/app.contact-messages'
 import { Route as AppFamilyDetailsRouteImport } from './routes/app.family-details'
 import { Route as AppProfileRouteImport } from './routes/app.profile'
 import { Route as AppTreeRouteImport } from './routes/app.tree'
@@ -79,6 +80,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
 const AppChangePasswordRoute = AppChangePasswordRouteImport.update({
   id: '/change-password',
   path: '/change-password',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppContactMessagesRoute = AppContactMessagesRouteImport.update({
+  id: '/contact-messages',
+  path: '/contact-messages',
   getParentRoute: () => AppRoute,
 } as any)
 const AppFamilyDetailsRoute = AppFamilyDetailsRouteImport.update({
@@ -151,6 +157,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof PublicLoginRoute
   '/signup': typeof PublicSignupRoute
   '/app/change-password': typeof AppChangePasswordRoute
+  '/app/contact-messages': typeof AppContactMessagesRoute
   '/app/family-details': typeof AppFamilyDetailsRoute
   '/app/profile': typeof AppProfileRoute
   '/app/tree': typeof AppTreeRoute
@@ -172,6 +179,7 @@ export interface FileRoutesByTo {
   '/login': typeof PublicLoginRoute
   '/signup': typeof PublicSignupRoute
   '/app/change-password': typeof AppChangePasswordRoute
+  '/app/contact-messages': typeof AppContactMessagesRoute
   '/app/family-details': typeof AppFamilyDetailsRoute
   '/app/profile': typeof AppProfileRoute
   '/app/tree': typeof AppTreeRoute
@@ -197,6 +205,7 @@ export interface FileRoutesById {
   '/_public/login': typeof PublicLoginRoute
   '/_public/signup': typeof PublicSignupRoute
   '/app/change-password': typeof AppChangePasswordRoute
+  '/app/contact-messages': typeof AppContactMessagesRoute
   '/app/family-details': typeof AppFamilyDetailsRoute
   '/app/profile': typeof AppProfileRoute
   '/app/tree': typeof AppTreeRoute
@@ -223,6 +232,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/signup'
     | '/app/change-password'
+    | '/app/contact-messages'
     | '/app/family-details'
     | '/app/profile'
     | '/app/tree'
@@ -244,6 +254,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/signup'
     | '/app/change-password'
+    | '/app/contact-messages'
     | '/app/family-details'
     | '/app/profile'
     | '/app/tree'
@@ -268,6 +279,7 @@ export interface FileRouteTypes {
     | '/_public/login'
     | '/_public/signup'
     | '/app/change-password'
+    | '/app/contact-messages'
     | '/app/family-details'
     | '/app/profile'
     | '/app/tree'
@@ -359,6 +371,13 @@ declare module '@tanstack/react-router' {
       path: '/change-password'
       fullPath: '/app/change-password'
       preLoaderRoute: typeof AppChangePasswordRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/contact-messages': {
+      id: '/app/contact-messages'
+      path: '/contact-messages'
+      fullPath: '/app/contact-messages'
+      preLoaderRoute: typeof AppContactMessagesRouteImport
       parentRoute: typeof AppRoute
     }
     '/app/family-details': {
@@ -471,6 +490,7 @@ const PublicRouteWithChildren =
 
 interface AppRouteChildren {
   AppChangePasswordRoute: typeof AppChangePasswordRoute
+  AppContactMessagesRoute: typeof AppContactMessagesRoute
   AppFamilyDetailsRoute: typeof AppFamilyDetailsRoute
   AppProfileRoute: typeof AppProfileRoute
   AppTreeRoute: typeof AppTreeRoute
@@ -488,6 +508,7 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppChangePasswordRoute: AppChangePasswordRoute,
+  AppContactMessagesRoute: AppContactMessagesRoute,
   AppFamilyDetailsRoute: AppFamilyDetailsRoute,
   AppProfileRoute: AppProfileRoute,
   AppTreeRoute: AppTreeRoute,

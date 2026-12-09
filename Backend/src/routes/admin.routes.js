@@ -1,3 +1,4 @@
+
 "use strict";
 
 const express = require("express");
@@ -5,6 +6,7 @@ const rateLimit = require("express-rate-limit");
 
 const adminController = require("../controllers/admin.controller");
 const adminFamilyLinkController = require("../controllers/adminFamilyLink.controller");
+const contactInboxController = require("../controllers/contactInbox.controller");
 
 const authenticate = require("../middleware/auth.middleware");
 const authorizeRoles = require("../middleware/role.middleware");
@@ -18,6 +20,12 @@ const {
   validateUpdateAdminProfile,
   validateChangeAdminPassword,
 } = require("../validators/admin.validator");
+
+const {
+  validateListContactMessages,
+  validateContactMessageId,
+  validateContactMessageStatus,
+} = require("../validators/contactInbox.validator");
 
 const router = express.Router();
 
@@ -95,8 +103,11 @@ const adminEmailChangeVerifyLimiter = createRateLimiter({
     "Too many OTP verification attempts. Please try again later.",
 });
 
+// ======================================================
 // 6. ADMIN PASSWORD CHANGE RATE LIMIT
 // Maximum 5 requests per Admin IP per 15 minutes.
+// ======================================================
+
 const adminChangePasswordLimiter = createRateLimiter({
   limit: 5,
   message: "Too many password change attempts. Please try again later.",
@@ -123,7 +134,43 @@ router.use(authenticate);
 router.use(authorizeRoles("Admin"));
 
 // ======================================================
-// 9. ADMIN PROFILE
+// 9. ADMIN CONTACT INBOX
+// ======================================================
+
+// GET /api/admin/contact-messages/unread-count
+
+router.get(
+  "/contact-messages/unread-count",
+  contactInboxController.getUnreadCount
+);
+
+// GET /api/admin/contact-messages
+
+router.get(
+  "/contact-messages",
+  validateListContactMessages,
+  contactInboxController.listContactMessages
+);
+
+// GET /api/admin/contact-messages/:messageId
+
+router.get(
+  "/contact-messages/:messageId",
+  validateContactMessageId,
+  contactInboxController.getContactMessage
+);
+
+// PATCH /api/admin/contact-messages/:messageId/status
+
+router.patch(
+  "/contact-messages/:messageId/status",
+  validateContactMessageId,
+  validateContactMessageStatus,
+  contactInboxController.updateContactMessageStatus
+);
+
+// ======================================================
+// 10. ADMIN PROFILE
 // GET /api/admin/me
 // ======================================================
 
@@ -133,6 +180,7 @@ router.get(
 );
 
 // Update only the authenticated Admin's own name and mobile number.
+
 router.put(
   "/me",
   validateUpdateAdminProfile,
@@ -140,7 +188,7 @@ router.put(
 );
 
 // ======================================================
-// 10. CHANGE ADMIN PASSWORD
+// 11. CHANGE ADMIN PASSWORD
 // PATCH /api/admin/change-password
 // ======================================================
 
@@ -152,7 +200,7 @@ router.patch(
 );
 
 // ======================================================
-// 11. CREATE ANOTHER ADMIN
+// 12. CREATE ANOTHER ADMIN
 // POST /api/admin/create
 // ======================================================
 
@@ -164,7 +212,7 @@ router.post(
 );
 
 // ======================================================
-// 12. REQUEST ADMIN EMAIL CHANGE
+// 13. REQUEST ADMIN EMAIL CHANGE
 // POST /api/admin/email-change/request
 // ======================================================
 
@@ -176,7 +224,7 @@ router.post(
 );
 
 // ======================================================
-// 13. RESEND ADMIN EMAIL CHANGE OTP
+// 14. RESEND ADMIN EMAIL CHANGE OTP
 // POST /api/admin/email-change/resend
 // ======================================================
 
@@ -188,7 +236,7 @@ router.post(
 );
 
 // ======================================================
-// 14. VERIFY ADMIN EMAIL CHANGE OTP
+// 15. VERIFY ADMIN EMAIL CHANGE OTP
 // POST /api/admin/email-change/verify
 // ======================================================
 
@@ -200,7 +248,7 @@ router.post(
 );
 
 // ======================================================
-// 15. FAMILY ACCOUNT LINKING — ADMIN ONLY
+// 16. FAMILY ACCOUNT LINKING — ADMIN ONLY
 // ======================================================
 
 router.get(
