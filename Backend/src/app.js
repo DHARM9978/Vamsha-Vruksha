@@ -1,3 +1,4 @@
+
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -126,29 +127,63 @@ app.use(
   })
 );
 
-// Cookie-authenticated requests need CSRF protection. For unsafe HTTP
-// methods, require the browser Origin to match the configured frontend
-// allow-list whenever the authentication cookie is present.
+// ======================================================
+// 2A. CSRF ORIGIN PROTECTION
+// ======================================================
+
+// Browsers can submit simple cross-origin HTML forms even when CORS does not
+// expose the response to JavaScript. Therefore, every unsafe request that
+// supplies an Origin must match the configured allow-list, including public
+// endpoints such as login where no authentication cookie exists yet.
+//
+// Cookie-authenticated unsafe requests must also supply an allowed Origin.
+//
+// Requests without both Origin and the authentication cookie remain
+// supported for non-browser clients such as server-to-server integrations.
+
 const AUTH_COOKIE_NAME = "vv_auth_token";
+
 const csrfOriginGuard = (req, res, next) => {
   const safeMethod = ["GET", "HEAD", "OPTIONS"].includes(req.method);
-  const cookieHeader = req.headers.cookie || "";
-  const hasAuthCookie = cookieHeader.split(";").some((part) =>
-    part.trim().startsWith(`${AUTH_COOKIE_NAME}=`)
-  );
 
-  if (safeMethod || !hasAuthCookie) {
+  // Safe HTTP methods do not change server-side application state.
+  if (safeMethod) {
     return next();
   }
 
+  const cookieHeader = req.headers.cookie || "";
+
+  const hasAuthCookie = cookieHeader.split(";").some((part) => {
+    const cookieName = part.trim().split("=", 1)[0];
+
+    return cookieName === AUTH_COOKIE_NAME;
+  });
+
   const origin = req.get("origin");
-  if (!origin || !allowedOrigins.includes(origin)) {
+
+  // Validate every supplied Origin, even when there is no authentication
+  // cookie. This protects public login from cross-origin form submissions.
+  if (origin !== undefined) {
+    if (!allowedOrigins.includes(origin)) {
+      return res.status(403).json({
+        success: false,
+        message: "Request origin is not allowed",
+      });
+    }
+
+    return next();
+  }
+
+  // A cookie-authenticated unsafe request must include an allowed Origin.
+  if (hasAuthCookie) {
     return res.status(403).json({
       success: false,
       message: "Request origin is not allowed",
     });
   }
 
+  // Preserve compatibility for non-browser requests that send neither
+  // an Origin header nor the browser authentication cookie.
   return next();
 };
 
@@ -284,7 +319,7 @@ app.use("/api", relationRoutes);
 app.use("/api", familyTreeRoutes);
 app.use("/api", familyDetailsRoutes);
 
-// Master data, overview and search endpoints.
+// Master data and search endpoints.
 app.use("/api/masters", masterDataRoutes);
 app.use("/api/search", searchRoutes);
 
