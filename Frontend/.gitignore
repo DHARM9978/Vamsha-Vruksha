@@ -1,3 +1,4 @@
+
 # Logs
 logs
 *.log
@@ -15,6 +16,10 @@ dist-ssr
 .tanstack/**
 .nitro
 *.local
+
+# Local environment files; keep the safe template tracked.
+.env*
+!.env.example
 
 # Wrangler / Cloudflare
 .wrangler/

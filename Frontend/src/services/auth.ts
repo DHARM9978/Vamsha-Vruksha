@@ -529,10 +529,13 @@ export async function updateProfile(
     mobile: string;
   }
 ): Promise<Session> {
+  const profileEndpoint =
+    session.role === "admin" ? "/admin/me" : "/users/me";
+
   const response = await api.put<
     ApiResponse<UserResponse>
   >(
-    "/users/me",
+    profileEndpoint,
     {
       userName: input.fullName.trim(),
       phone: input.mobile.trim(),

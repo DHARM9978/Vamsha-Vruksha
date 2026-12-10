@@ -1,69 +1,88 @@
-# Vamsha Vruksha — Family Heritage & Lineage (Frontend Prototype)
 
-A polished, responsive React single-page application for digital family-tree and
-lineage management, redesigned from the legacy PHP project. **This is a
-frontend-only prototype**: it runs on fictional mock data with a mock
-authentication service, so everything can be clicked through without a backend.
+# Vamsha Vruksha Frontend
 
-Built with TanStack Start (React 19 + Vite + file-based routing), Tailwind CSS
-v4 design tokens, Framer Motion, React Hook Form + Zod, Lucide icons and
-Cytoscape.js for the family tree.
+React and TypeScript web application for Vamsha Vruksha, integrated with the Node.js/Express API in `../Backend`. The frontend uses TanStack Start and TanStack Router, with file-based routes under `src/routes/`.
 
-## Run locally
+## Requirements
 
-```bash
-bun install   # or npm install
-bun run dev   # or npm run dev
-```
+- Node.js and npm
+- The Vamsha Vruksha backend running locally for authenticated and data-backed workflows
 
-Open http://localhost:8080.
+## Local setup
 
-## Demo credentials (frontend-only, never sent to any server)
+Run commands from the `Frontend` directory.
 
-| Role  | Email               | Password       |
-| ----- | ------------------- | -------------- |
-| Admin | admin@vamsha.test   | AdminDemo@123  |
-| User  | member@vamsha.test  | MemberDemo@123 |
+1. Install dependencies:
 
-- Demo OTP for Sign Up / Forgot Password: **123456** (shown openly in the UI; no
-  email is sent).
-- A persistent “Demo mode — no backend connected” badge is shown in the app.
-- Sign-up creates a local demo user you can sign in with; “Reset demo data” on
-  Overview restores the sample dataset.
+   ```powershell
+   npm install
+   ```
 
-## Route guide
+2. Copy `.env.example` to `.env` and confirm `VITE_API_BASE_URL` points to the backend API. The source-code fallback is `http://localhost:5000/api`.
 
-Public: `/` landing · `/about` · `/contact` · `/login` · `/signup` · `/forgot-password`
+3. Configure the backend `CLIENT_URL` to the exact frontend origin, including the development-server port, so credentialed CORS requests are accepted.
 
-Authenticated (`/app…`):
+4. Start the development server:
 
-- `/app` — Overview (stats, quick actions, sample activity)
-- Admin only: `/app/families/new`, `/app/families/edit`, `/app/people/new`,
-  `/app/people/edit`, `/app/relations/new`,
-  `/app/masters/{gotra,sutra,vamsha,kula-devatha,mane-devru,panchang-sudhi,pooja-vruksha}`,
-  `/app/users/new`
-- Everyone: `/app/tree` (Cytoscape graph), `/app/family-details` (table/tree
-  views, print-to-PDF export), `/app/profile`, `/app/change-password`
+   ```powershell
+   npm run dev
+   ```
 
-Light/Dark theme via the sun/moon toggle; the choice persists across refreshes.
+Use the local URL printed by the development server.
 
-## What is mock-only (no backend exists)
+## Backend integration
 
-- Authentication and sessions (localStorage mock; demo credentials above).
-- OTP/email verification, contact-form email sending.
-- All data writes (families, people, relationships, masters, users) persist to
-  localStorage only.
-- Frontend role checks (route guards) shape the demo navigation; they cannot
-  replace backend authorization.
-- PDF export uses the browser print dialog (“Save as PDF”).
-- Reverse-relationship domain validation is intentionally left to the future
-  backend (the legacy app left it unfinished).
+- The API base URL is configured by `VITE_API_BASE_URL`.
+- The frontend API client sends requests with credentials so the browser can use the backend's HttpOnly authentication cookie.
+- Admin and User profile/password operations use role-appropriate API endpoints.
+- The frontend's cached session object is display state only; the backend authenticates and authorizes every protected request.
+- Family and relationship information comes from backend APIs. Do not reintroduce mock authentication or mock family data as a substitute for the backend.
 
-## Backend integration notes
+The backend's `CLIENT_URL` must match the frontend's actual origin. For example, `http://localhost:8080` and `http://localhost:5173` are different origins.
 
-- `src/services/data.ts` and `src/services/auth.ts` are the single data/auth
-  seams — replace their internals with real API calls; components and pages
-  already treat them as async repositories.
-- `src/mocks/` holds the fictional fixtures.
-- Keep the same password policy on the server (8+ chars, uppercase, number,
-  special character) — see `src/lib/schemas.ts`.
+## Application routes
+
+### Public routes
+
+- `/` — Landing page
+- `/about` — About
+- `/contact` — Public contact form
+- `/login` — Login
+- `/signup` — Registration
+- `/forgot-password` — Password recovery
+
+### Authenticated routes
+
+- `/app` — Application overview
+- `/app/tree` — Family-tree visualization
+- `/app/family-details` — Family details
+- `/app/profile` — Profile management
+- `/app/change-password` — Password management
+- `/app/contact-messages` — Administrative contact-message inbox
+
+The application also includes family, person, relationship, master-data, user and family-link administration screens. Backend authorization remains authoritative for protected operations.
+
+## Available commands
+
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Start the development server |
+| `npm test` | Run frontend Vitest tests |
+| `npm run test:watch` | Run tests in watch mode |
+| `npx tsc --noEmit` | Run TypeScript type checking |
+| `npm run lint` | Run ESLint |
+| `npm run build` | Create the production build |
+| `npm run build:dev` | Create a development-mode build |
+| `npm run preview` | Preview the production build |
+| `npm run format` | Format files with Prettier (review the diff before accepting broad changes) |
+
+## Security and development notes
+
+- Do not store JWTs in localStorage or sessionStorage. Browser authentication uses an HttpOnly cookie set by the backend.
+- Do not treat frontend route guards as a replacement for backend authorization.
+- Keep backend secrets, database credentials and SMTP credentials out of frontend source and `VITE_*` variables.
+- Inspect the matching backend route/controller/service before changing an API integration.
+- Add regression tests when changing frontend behavior and preserve the existing test suite.
+- Keep `.env`, generated build output, dependency folders and local logs out of distributable source archives.
+
+Deployment and production configuration are separate from local development and testing.
