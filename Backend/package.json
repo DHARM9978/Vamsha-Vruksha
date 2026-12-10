@@ -17,7 +17,7 @@
     "auth:otp:cleanup": "node scripts/cleanupExpiredOtps.js",
     "test:account-lifecycle-policy": "node --test test/pendingAccountLifecyclePolicy.test.js",
     "auth:accounts:pending-report": "node scripts/reportPendingAccounts.js",
-    "test:all": "node --test test/familyAccessConnectionPool.test.js test/familyHeadAssignment.test.js test/personDeletion.test.js test/familyDeletion.test.js test/familyTreeTraversal.test.js test/dbMigrationManager.test.js test/authLifecycle.test.js test/authCookieSession.test.js test/otpCleanup.test.js test/pendingAccountLifecyclePolicy.test.js test/rateLimiter.test.js test/adminProfileUpdate.test.js test/contact.test.js test/dbMigrationAdoption.test.js test/contactInbox.test.js test/logRedaction.test.js test/familyAccessAuthorization.test.js test/familyAccessService.test.js test/familyAccessContext.test.js test/passwordChange.test.js  test/csrfOrigin.test.js test/jwtValidation.test.js test/authControllerCookies.test.js test/otpSecurity.test.js test/adminEmailChangeOtpSecurity.test.js test/rateLimitRoutes.test.js test/globalApiRateLimit.test.js test/routeAuthorization.test.js",
+    "test:all": "node --test test/familyAccessConnectionPool.test.js test/familyHeadAssignment.test.js test/personDeletion.test.js test/familyDeletion.test.js test/familyTreeTraversal.test.js test/dbMigrationManager.test.js test/authLifecycle.test.js test/authCookieSession.test.js test/otpCleanup.test.js test/pendingAccountLifecyclePolicy.test.js test/rateLimiter.test.js test/adminProfileUpdate.test.js test/contact.test.js test/dbMigrationAdoption.test.js test/contactInbox.test.js test/logRedaction.test.js test/familyAccessAuthorization.test.js test/familyAccessService.test.js test/familyAccessContext.test.js test/passwordChange.test.js  test/csrfOrigin.test.js test/jwtValidation.test.js test/authControllerCookies.test.js test/otpSecurity.test.js test/adminEmailChangeOtpSecurity.test.js test/rateLimitRoutes.test.js test/globalApiRateLimit.test.js test/routeAuthorization.test.js test/relationService.test.js",
     "test:contact": "node --test test/contact.test.js",
     "test:contact-inbox": "node --test test/contactInbox.test.js",
     "test:password-change": "node --test test/passwordChange.test.js",
@@ -26,7 +26,8 @@
     "test:auth-cookies": "node --test test/authControllerCookies.test.js",
     "test:otp": "node --test ",
     "test:rate-routes": "node --test test/rateLimitRoutes.test.js test/globalApiRateLimit.test.js",
-"test:route-authorization": "node --test test/routeAuthorization.test.js"
+"test:route-authorization": "node --test test/routeAuthorization.test.js",
+"test:relationships": "node --test test/relationService.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

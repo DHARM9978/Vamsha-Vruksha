@@ -221,6 +221,62 @@ test("Admin can create family relationships", async () => {
   assert.equal((await response.json()).handler, "relation.addRelation");
 });
 
+test("relationship read routes require authentication", async () => {
+  await expectStatus("GET", "/api/persons/42/relations", null, 401);
+});
+
+test("authenticated Admin and User can reach relationship reads", async () => {
+  const adminResponse = await expectStatus(
+    "GET",
+    "/api/persons/42/relations",
+    adminToken,
+    200,
+  );
+  const userResponse = await expectStatus(
+    "GET",
+    "/api/persons/42/relations",
+    userToken,
+    200,
+  );
+
+  assert.equal((await adminResponse.json()).handler, "relation.getPersonRelations");
+  assert.equal((await userResponse.json()).handler, "relation.getPersonRelations");
+});
+
+test("User cannot update a family relationship", async () => {
+  await expectStatus("PUT", "/api/relations/100", userToken, 403);
+});
+
+test("Admin can update a family relationship", async () => {
+  const response = await expectStatus("PUT", "/api/relations/100", adminToken, 200);
+  assert.equal((await response.json()).handler, "relation.updateRelation");
+});
+
+test("User cannot delete a family relationship", async () => {
+  await expectStatus("DELETE", "/api/relations/100", userToken, 403);
+});
+
+test("Admin can delete a family relationship", async () => {
+  const response = await expectStatus("DELETE", "/api/relations/100", adminToken, 200);
+  assert.equal((await response.json()).handler, "relation.deleteRelation");
+});
+
+test("relationship correction history is Admin-only", async () => {
+  await expectStatus(
+    "GET",
+    "/api/persons/42/relationship-history",
+    userToken,
+    403,
+  );
+  const response = await expectStatus(
+    "GET",
+    "/api/persons/42/relationship-history",
+    adminToken,
+    200,
+  );
+  assert.equal((await response.json()).handler, "relation.getPersonRelationHistory");
+});
+
 test("contact submission remains public", async () => {
   const response = await expectStatus("POST", "/api/contact", null, 200);
   assert.equal((await response.json()).handler, "contact.submitContactMessage");

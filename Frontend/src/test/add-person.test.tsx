@@ -455,4 +455,69 @@ describe("Add Person Page", () => {
 
     expect(navigateMock).toHaveBeenCalledWith({ to: "/app" });
   });
+
+  it("shows a partial-success warning when person creation succeeds but relationship creation fails", async () => {
+    apiPostMock.mockImplementation((url: string) => {
+      if (url === "/families/10/persons") {
+        return Promise.resolve({
+          success: true,
+          data: { person: { personId: 40, familyId: 10 } },
+        });
+      }
+
+      if (url === "/persons/40/relations") {
+        return Promise.reject(new Error("Relationship service unavailable"));
+      }
+
+      return Promise.reject(new Error(`Unexpected API endpoint: ${url}`));
+    });
+
+    render(<AddPersonPage />);
+
+    await selectFamily();
+    fillPersonDetails();
+    selectRequiredRelationship();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add Person" }),
+    );
+
+    await waitFor(() => {
+      expect(apiPostMock).toHaveBeenCalledTimes(2);
+    });
+
+    expect(apiPostMock).toHaveBeenNthCalledWith(
+      1,
+      "/families/10/persons",
+      expect.objectContaining({
+        firstName: "Kiran",
+        gender: "Male",
+        gotraId: 7,
+      }),
+    );
+
+    expect(apiPostMock).toHaveBeenNthCalledWith(
+      2,
+      "/persons/40/relations",
+      {
+        relatedPersonId: 20,
+        relationType: "Son",
+      },
+    );
+
+    await waitFor(() => {
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        "Person added, but a relationship needs attention",
+        expect.objectContaining({
+          description: "Relationship service unavailable",
+          duration: 8000,
+        }),
+      );
+    });
+
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    expect(navigateMock).toHaveBeenCalledWith({ to: "/app" });
+  });
+
 });

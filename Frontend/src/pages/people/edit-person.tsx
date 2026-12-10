@@ -3,10 +3,19 @@ import type { ChangeEvent } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
-import { Loader2, Search, UserCog, X } from "lucide-react";
+import { Loader2, Search, Trash2, UserCog, X } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Card,
   CardContent,
@@ -210,6 +219,10 @@ export function EditPersonPage() {
     useState<CulturalAttributes | null>(null);
 
   const [genderCorrectionReason, setGenderCorrectionReason] = useState("");
+
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const [masterOptions, setMasterOptions] =
     useState<MasterOptions | null>(null);
@@ -609,6 +622,76 @@ export function EditPersonPage() {
     }
   }
 
+  async function deleteSelectedPerson() {
+    if (!selectedPerson || !family) return;
+
+    const reason = deleteReason.trim();
+    if (reason.length < 5 || reason.length > 500) {
+      toast.error("Enter a deletion reason between 5 and 500 characters.");
+      return;
+    }
+
+    const deletedPersonName =
+      `${selectedPerson.firstName} ${selectedPerson.lastName ?? ""}`.trim();
+
+    setIsDeleting(true);
+    try {
+      const response = await api.delete<
+        ApiResponse<{
+          personId: number | string;
+          familyId: number | string | null;
+          deletedRelationshipRows: number;
+          deletedRelationshipPairs: number;
+          revokedUserCount: number;
+        }>
+      >(`/persons/${selectedPerson.personId}`, { reason });
+
+      if (!response.success) {
+        throw new Error(response.message || "Could not delete the person.");
+      }
+
+      setDeleteDialogOpen(false);
+      setDeleteReason("");
+      setSelectedPerson(null);
+      setCultural(null);
+      setGenderCorrectionReason("");
+      reset({
+        firstName: "",
+        lastName: "",
+        fatherName: "",
+        motherName: "",
+        gender: "",
+        dob: "",
+        phone: "",
+        mobile: "",
+        email: "",
+        originalNative: "",
+        currentAddress: "",
+      });
+
+      toast.success(response.message || "Person deleted", {
+        description: `${deletedPersonName} was deleted. Related relationship records and any linked User-to-person association were handled by the backend.`,
+      });
+
+      try {
+        const people = await fetchAllFamilyPeople<BackendPerson>(family.familyId);
+        setMembers(people);
+      } catch (refreshError) {
+        toast.error(
+          refreshError instanceof Error
+            ? `Person deleted, but the family member list could not be refreshed: ${refreshError.message}`
+            : "Person deleted, but the family member list could not be refreshed. Reload the page.",
+        );
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not delete the person.",
+      );
+    } finally {
+      setIsDeleting(false);
+    }
+  }
+
   function cancelEdit() {
     setSelectedPerson(null);
     setCultural(null);
@@ -908,25 +991,97 @@ export function EditPersonPage() {
               </CardContent>
             </Card>
 
-            <div className="flex items-center justify-end gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <Button
                 type="button"
-                variant="outline"
-                onClick={cancelEdit}
+                variant="destructive"
+                onClick={() => {
+                  setDeleteReason("");
+                  setDeleteDialogOpen(true);
+                }}
+                disabled={isSubmitting || isDeleting}
               >
-                Cancel
+                <Trash2 className="size-4" />
+                Delete Person
               </Button>
 
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting && (
-                  <Loader2 className="size-4 animate-spin" />
-                )}
-                {isSubmitting ? "Saving…" : "Save changes"}
-              </Button>
+              <div className="flex items-center justify-end gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={cancelEdit}
+                  disabled={isSubmitting || isDeleting}
+                >
+                  Cancel
+                </Button>
+
+                <Button type="submit" disabled={isSubmitting || isDeleting}>
+                  {isSubmitting && (
+                    <Loader2 className="size-4 animate-spin" />
+                  )}
+                  {isSubmitting ? "Saving…" : "Save changes"}
+                </Button>
+              </div>
             </div>
           </form>
         )}
       </div>
+
+      <AlertDialog
+        open={deleteDialogOpen}
+        onOpenChange={(open) => {
+          if (isDeleting) return;
+          setDeleteDialogOpen(open);
+          if (!open) setDeleteReason("");
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this person?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes {selectedPerson
+                ? `${selectedPerson.firstName} ${selectedPerson.lastName ?? ""}`.trim()
+                : "the selected person"}. The backend removes their relationship
+              records, writes deletion audit records, and removes any linked
+              User-to-person association. The User login account itself is not deleted.
+              A family head or the last person in a family cannot be deleted through
+              this action.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+
+          <div className="space-y-2">
+            <label htmlFor="delete-person-reason" className="text-sm font-medium">
+              Reason for deletion
+            </label>
+            <Input
+              id="delete-person-reason"
+              value={deleteReason}
+              onChange={(event) => setDeleteReason(event.target.value)}
+              placeholder="Explain why this person is being deleted"
+              maxLength={500}
+              disabled={isDeleting}
+              aria-invalid={deleteReason.trim().length > 0 && deleteReason.trim().length < 5}
+            />
+            <p className="text-xs text-muted-foreground">
+              Enter between 5 and 500 characters. This reason is recorded in the deletion audit.
+              {` ${deleteReason.trim().length}/500`}
+            </p>
+          </div>
+
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isDeleting}>Cancel</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => void deleteSelectedPerson()}
+              disabled={isDeleting}
+            >
+              {isDeleting && <Loader2 className="size-4 animate-spin" />}
+              {isDeleting ? "Deleting…" : "Confirm deletion"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </PageFade>
   );
 }

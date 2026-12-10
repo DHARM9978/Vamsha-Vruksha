@@ -6,6 +6,7 @@ const {
   apiGetMock,
   apiPutMock,
   apiPatchMock,
+  apiDeleteMock,
   fetchAllFamiliesMock,
   fetchAllFamilyPeopleMock,
   toastSuccessMock,
@@ -14,6 +15,7 @@ const {
   apiGetMock: vi.fn(),
   apiPutMock: vi.fn(),
   apiPatchMock: vi.fn(),
+  apiDeleteMock: vi.fn(),
   fetchAllFamiliesMock: vi.fn(),
   fetchAllFamilyPeopleMock: vi.fn(),
   toastSuccessMock: vi.fn(),
@@ -25,6 +27,7 @@ vi.mock("@/lib/api-client", () => ({
     get: apiGetMock,
     put: apiPutMock,
     patch: apiPatchMock,
+    delete: apiDeleteMock,
   },
 }));
 
@@ -62,6 +65,25 @@ vi.mock("@/components/ui/button", () => ({
 
 vi.mock("@/components/ui/input", () => ({
   Input: (props: Record<string, unknown>) => <input {...props} />,
+}));
+
+vi.mock("@/components/ui/alert-dialog", () => ({
+  AlertDialog: ({
+    open,
+    children,
+  }: PropsWithChildren<{ open: boolean }>) =>
+    open ? <div role="alertdialog">{children}</div> : null,
+  AlertDialogContent: ({ children }: PropsWithChildren) => <div>{children}</div>,
+  AlertDialogHeader: ({ children }: PropsWithChildren) => <div>{children}</div>,
+  AlertDialogFooter: ({ children }: PropsWithChildren) => <div>{children}</div>,
+  AlertDialogTitle: ({ children }: PropsWithChildren) => <h2>{children}</h2>,
+  AlertDialogDescription: ({ children }: PropsWithChildren) => <p>{children}</p>,
+  AlertDialogCancel: ({
+    children,
+    disabled,
+  }: PropsWithChildren<{ disabled?: boolean }>) => (
+    <button type="button" disabled={disabled}>{children}</button>
+  ),
 }));
 
 vi.mock("@/components/ui/form-field", () => ({
@@ -272,6 +294,17 @@ describe("Edit Person Page", () => {
 
     apiPutMock.mockResolvedValue({ success: true, data: {} });
     apiPatchMock.mockResolvedValue({ success: true, data: {} });
+    apiDeleteMock.mockResolvedValue({
+      success: true,
+      message: "Person deleted successfully",
+      data: {
+        personId: 20,
+        familyId: 10,
+        deletedRelationshipRows: 2,
+        deletedRelationshipPairs: 1,
+        revokedUserCount: 0,
+      },
+    });
   });
 
   it("renders the page and loads families and all seven heritage master lists", async () => {
@@ -488,6 +521,85 @@ describe("Edit Person Page", () => {
     });
 
     expect(screen.queryByLabelText("firstName")).not.toBeInTheDocument();
+  });
+
+  it("requires a deletion reason and does not call the API for a short reason", async () => {
+    render(<EditPersonPage />);
+    await selectFamilyAndPerson();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete Person" }));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Reason for deletion"), {
+      target: { value: "No" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
+
+    await waitFor(() => {
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Enter a deletion reason between 5 and 500 characters.",
+      );
+    });
+    expect(apiDeleteMock).not.toHaveBeenCalled();
+  });
+
+  it("deletes the selected person with a reason and refreshes the family members", async () => {
+    fetchAllFamilyPeopleMock
+      .mockResolvedValueOnce([member])
+      .mockResolvedValueOnce([]);
+
+    render(<EditPersonPage />);
+    await selectFamilyAndPerson();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete Person" }));
+    fireEvent.change(screen.getByLabelText("Reason for deletion"), {
+      target: { value: "Duplicate person record" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
+
+    await waitFor(() => {
+      expect(apiDeleteMock).toHaveBeenCalledWith(
+        "/persons/20",
+        { reason: "Duplicate person record" },
+      );
+    });
+
+    await waitFor(() => {
+      expect(fetchAllFamilyPeopleMock).toHaveBeenCalledTimes(2);
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "Person deleted successfully",
+        expect.objectContaining({
+          description: expect.stringContaining("Arjun Rao was deleted"),
+        }),
+      );
+    });
+
+    expect(screen.queryByLabelText("firstName")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("displays the backend deletion restriction without clearing the selection", async () => {
+    apiDeleteMock.mockRejectedValue(
+      new Error("This person is the assigned family head."),
+    );
+
+    render(<EditPersonPage />);
+    await selectFamilyAndPerson();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete Person" }));
+    fireEvent.change(screen.getByLabelText("Reason for deletion"), {
+      target: { value: "Test deletion request" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
+
+    await waitFor(() => {
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "This person is the assigned family head.",
+      );
+    });
+
+    expect(screen.getByLabelText("firstName")).toHaveValue("Arjun");
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
   });
 
   it("shows an error when the person update request fails", async () => {
