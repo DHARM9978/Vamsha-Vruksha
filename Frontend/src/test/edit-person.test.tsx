@@ -55,10 +55,7 @@ vi.mock("@/components/ui/card", () => ({
 }));
 
 vi.mock("@/components/ui/button", () => ({
-  Button: ({
-    children,
-    ...props
-  }: PropsWithChildren<Record<string, unknown>>) => (
+  Button: ({ children, ...props }: PropsWithChildren<Record<string, unknown>>) => (
     <button {...props}>{children}</button>
   ),
 }));
@@ -68,21 +65,17 @@ vi.mock("@/components/ui/input", () => ({
 }));
 
 vi.mock("@/components/ui/alert-dialog", () => ({
-  AlertDialog: ({
-    open,
-    children,
-  }: PropsWithChildren<{ open: boolean }>) =>
+  AlertDialog: ({ open, children }: PropsWithChildren<{ open: boolean }>) =>
     open ? <div role="alertdialog">{children}</div> : null,
   AlertDialogContent: ({ children }: PropsWithChildren) => <div>{children}</div>,
   AlertDialogHeader: ({ children }: PropsWithChildren) => <div>{children}</div>,
   AlertDialogFooter: ({ children }: PropsWithChildren) => <div>{children}</div>,
   AlertDialogTitle: ({ children }: PropsWithChildren) => <h2>{children}</h2>,
   AlertDialogDescription: ({ children }: PropsWithChildren) => <p>{children}</p>,
-  AlertDialogCancel: ({
-    children,
-    disabled,
-  }: PropsWithChildren<{ disabled?: boolean }>) => (
-    <button type="button" disabled={disabled}>{children}</button>
+  AlertDialogCancel: ({ children, disabled }: PropsWithChildren<{ disabled?: boolean }>) => (
+    <button type="button" disabled={disabled}>
+      {children}
+    </button>
   ),
 }));
 
@@ -137,21 +130,13 @@ vi.mock("@/components/shared/person-fields", () => ({
         {fields.map((name) => (
           <div key={name}>
             <label htmlFor={`${idPrefix}-${name}`}>{name}</label>
-            <input
-              id={`${idPrefix}-${name}`}
-              aria-label={name}
-              {...register(name)}
-            />
+            <input id={`${idPrefix}-${name}`} aria-label={name} {...register(name)} />
             {errors[name]?.message && <p>{errors[name]?.message}</p>}
           </div>
         ))}
 
         <label htmlFor={`${idPrefix}-gender`}>gender</label>
-        <select
-          id={`${idPrefix}-gender`}
-          aria-label="gender"
-          {...register("gender")}
-        >
+        <select id={`${idPrefix}-gender`} aria-label="gender" {...register("gender")}>
           <option value="male">Male</option>
           <option value="female">Female</option>
         </select>
@@ -253,17 +238,13 @@ function masterResponse() {
 }
 
 async function selectFamilyAndPerson() {
-  fireEvent.click(
-    await screen.findByRole("button", { name: /Rao Family/ }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: /Rao Family/ }));
 
   await waitFor(() => {
     expect(fetchAllFamilyPeopleMock).toHaveBeenCalledWith(10);
   });
 
-  fireEvent.click(
-    await screen.findByRole("button", { name: /Arjun Rao/ }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: /Arjun Rao/ }));
 
   await screen.findByLabelText("firstName");
 }
@@ -310,17 +291,11 @@ describe("Edit Person Page", () => {
   it("renders the page and loads families and all seven heritage master lists", async () => {
     render(<EditPersonPage />);
 
-    expect(
-      screen.getByRole("heading", { name: "Edit Person" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Edit Person" })).toBeInTheDocument();
 
-    expect(
-      screen.getByLabelText("Search families"),
-    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Search families")).toBeInTheDocument();
 
-    expect(
-      await screen.findByRole("button", { name: /Rao Family/ }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Rao Family/ })).toBeInTheDocument();
 
     expect(fetchAllFamiliesMock).toHaveBeenCalledTimes(1);
 
@@ -361,9 +336,7 @@ describe("Edit Person Page", () => {
       target: { value: "UPDATED@EXAMPLE.COM" },
     });
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save changes" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(apiPutMock).toHaveBeenCalledTimes(1);
@@ -406,9 +379,7 @@ describe("Edit Person Page", () => {
       target: { value: "12345" },
     });
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save changes" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(apiPutMock).not.toHaveBeenCalled();
@@ -434,9 +405,7 @@ describe("Edit Person Page", () => {
       target: { value: "No" },
     });
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save changes" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
@@ -461,9 +430,7 @@ describe("Edit Person Page", () => {
       target: { value: "Correcting an entry error" },
     });
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save changes" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(apiPutMock).toHaveBeenCalledTimes(1);
@@ -475,13 +442,10 @@ describe("Edit Person Page", () => {
       expect.objectContaining({ gender: "Male" }),
     );
 
-    expect(apiPatchMock).toHaveBeenCalledWith(
-      "/persons/20/gender-correction",
-      {
-        gender: "Female",
-        reason: "Correcting an entry error",
-      },
-    );
+    expect(apiPatchMock).toHaveBeenCalledWith("/persons/20/gender-correction", {
+      gender: "Female",
+      reason: "Correcting an entry error",
+    });
 
     expect(toastSuccessMock).toHaveBeenCalledWith(
       "Person and gender correction saved",
@@ -502,22 +466,16 @@ describe("Edit Person Page", () => {
 
     render(<EditPersonPage />);
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: /Rao Family/ }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: /Rao Family/ }));
 
     await waitFor(() => {
       expect(fetchAllFamilyPeopleMock).toHaveBeenCalledWith(10);
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: /Arjun Rao/ }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: /Arjun Rao/ }));
 
     await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Person details unavailable",
-      );
+      expect(toastErrorMock).toHaveBeenCalledWith("Person details unavailable");
     });
 
     expect(screen.queryByLabelText("firstName")).not.toBeInTheDocument();
@@ -544,9 +502,7 @@ describe("Edit Person Page", () => {
   });
 
   it("deletes the selected person with a reason and refreshes the family members", async () => {
-    fetchAllFamilyPeopleMock
-      .mockResolvedValueOnce([member])
-      .mockResolvedValueOnce([]);
+    fetchAllFamilyPeopleMock.mockResolvedValueOnce([member]).mockResolvedValueOnce([]);
 
     render(<EditPersonPage />);
     await selectFamilyAndPerson();
@@ -558,10 +514,9 @@ describe("Edit Person Page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
 
     await waitFor(() => {
-      expect(apiDeleteMock).toHaveBeenCalledWith(
-        "/persons/20",
-        { reason: "Duplicate person record" },
-      );
+      expect(apiDeleteMock).toHaveBeenCalledWith("/persons/20", {
+        reason: "Duplicate person record",
+      });
     });
 
     await waitFor(() => {
@@ -579,9 +534,7 @@ describe("Edit Person Page", () => {
   });
 
   it("displays the backend deletion restriction without clearing the selection", async () => {
-    apiDeleteMock.mockRejectedValue(
-      new Error("This person is the assigned family head."),
-    );
+    apiDeleteMock.mockRejectedValue(new Error("This person is the assigned family head."));
 
     render(<EditPersonPage />);
     await selectFamilyAndPerson();
@@ -593,9 +546,7 @@ describe("Edit Person Page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
 
     await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "This person is the assigned family head.",
-      );
+      expect(toastErrorMock).toHaveBeenCalledWith("This person is the assigned family head.");
     });
 
     expect(screen.getByLabelText("firstName")).toHaveValue("Arjun");
@@ -610,9 +561,7 @@ describe("Edit Person Page", () => {
     await selectFamilyAndPerson();
     fillUpdatedName();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save changes" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith("Update failed");

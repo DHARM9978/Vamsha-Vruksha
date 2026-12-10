@@ -16,12 +16,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   CulturalFields,
   PersonalFields,
@@ -36,15 +31,8 @@ import { api, type ApiResponse } from "@/lib/api-client";
 import { fetchAllFamilies } from "@/lib/family-api";
 import { fetchAllFamilyPeople } from "@/lib/person-api";
 import { personSchema } from "@/lib/schemas";
-import type {
-  CulturalAttributes,
-  MasterKey,
-  Person,
-} from "@/types";
-import type {
-  FieldErrors,
-  UseFormRegister,
-} from "react-hook-form";
+import type { CulturalAttributes, MasterKey, Person } from "@/types";
+import type { FieldErrors, UseFormRegister } from "react-hook-form";
 import { z } from "zod";
 
 // Edit Person validation keeps the existing required fields from personSchema:
@@ -72,8 +60,7 @@ const editPersonSchema = personSchema.extend({
     .trim()
     .optional()
     .refine(
-      (value) =>
-        !value || z.string().email().safeParse(value).success,
+      (value) => !value || z.string().email().safeParse(value).success,
       "Enter a valid email address, for example name@example.com.",
     ),
 });
@@ -115,7 +102,6 @@ interface BackendMaster {
   id: number | string;
   name: string;
 }
-
 
 interface PersonResponse {
   person: BackendPerson;
@@ -212,11 +198,9 @@ export function EditPersonPage() {
   const [members, setMembers] = useState<BackendPerson[] | null>(null);
   const [membersLoading, setMembersLoading] = useState(false);
 
-  const [selectedPerson, setSelectedPerson] =
-    useState<BackendPerson | null>(null);
+  const [selectedPerson, setSelectedPerson] = useState<BackendPerson | null>(null);
 
-  const [cultural, setCultural] =
-    useState<CulturalAttributes | null>(null);
+  const [cultural, setCultural] = useState<CulturalAttributes | null>(null);
 
   const [genderCorrectionReason, setGenderCorrectionReason] = useState("");
 
@@ -224,12 +208,9 @@ export function EditPersonPage() {
   const [deleteReason, setDeleteReason] = useState("");
   const [isDeleting, setIsDeleting] = useState(false);
 
-  const [masterOptions, setMasterOptions] =
-    useState<MasterOptions | null>(null);
+  const [masterOptions, setMasterOptions] = useState<MasterOptions | null>(null);
 
-  const [masterRecords, setMasterRecords] = useState<
-    Record<MasterKey, BackendMaster[]>
-  >({
+  const [masterRecords, setMasterRecords] = useState<Record<MasterKey, BackendMaster[]>>({
     gotra: [],
     sutra: [],
     vamsha: [],
@@ -267,11 +248,11 @@ export function EditPersonPage() {
   const watchedGender = watch("gender");
   const requestedGender = watchedGender === "female" ? "Female" : "Male";
   const currentGender = selectedPerson
-    ? normalizeGender(selectedPerson.gender) === "female" ? "Female" : "Male"
+    ? normalizeGender(selectedPerson.gender) === "female"
+      ? "Female"
+      : "Male"
     : null;
-  const requiresGenderCorrection = Boolean(
-    selectedPerson && currentGender !== requestedGender
-  );
+  const requiresGenderCorrection = Boolean(selectedPerson && currentGender !== requestedGender);
 
   // Keep the shared PersonalFields component and its existing UI, while
   // enforcing digits-only input and a 10-digit maximum for Phone and Mobile.
@@ -279,11 +260,7 @@ export function EditPersonPage() {
     const [fieldName] = args;
     const fieldRegistration = register(...args);
 
-    if (
-      fieldName !== "phone" &&
-      fieldName !== "mobile" &&
-      fieldName !== "email"
-    ) {
+    if (fieldName !== "phone" && fieldName !== "mobile" && fieldName !== "email") {
       return fieldRegistration;
     }
 
@@ -291,12 +268,9 @@ export function EditPersonPage() {
       ...fieldRegistration,
       onChange: (event: ChangeEvent<HTMLInputElement>) => {
         if (fieldName === "email") {
-          event.currentTarget.value =
-            event.currentTarget.value.toLowerCase();
+          event.currentTarget.value = event.currentTarget.value.toLowerCase();
         } else {
-          event.currentTarget.value = event.currentTarget.value
-            .replace(/\D/g, "")
-            .slice(0, 10);
+          event.currentTarget.value = event.currentTarget.value.replace(/\D/g, "").slice(0, 10);
         }
 
         return fieldRegistration.onChange(event);
@@ -304,8 +278,7 @@ export function EditPersonPage() {
     };
   }) as unknown as UseFormRegister<PersonFormOutput>;
 
-  const personalErrors =
-    errors as unknown as FieldErrors<PersonFormOutput>;
+  const personalErrors = errors as unknown as FieldErrors<PersonFormOutput>;
 
   const filteredFamilies = useMemo(() => {
     const term = familySearch.trim().toLowerCase();
@@ -315,7 +288,9 @@ export function EditPersonPage() {
     return families.filter((item) => {
       return (
         item.familyName.toLowerCase().includes(term) ||
-        String(item.referenceId ?? "").toLowerCase().includes(term) ||
+        String(item.referenceId ?? "")
+          .toLowerCase()
+          .includes(term) ||
         (item.nativePlace ?? "").toLowerCase().includes(term)
       );
     });
@@ -329,19 +304,14 @@ export function EditPersonPage() {
       try {
         setFamiliesLoading(true);
 
-        const response =
-          await fetchAllFamilies<BackendFamily>();
+        const response = await fetchAllFamilies<BackendFamily>();
 
         if (!cancelled) {
           setFamilies(response);
         }
       } catch (error) {
         if (!cancelled) {
-          toast.error(
-            error instanceof Error
-              ? error.message
-              : "Could not load families.",
-          );
+          toast.error(error instanceof Error ? error.message : "Could not load families.");
         }
       } finally {
         if (!cancelled) {
@@ -365,9 +335,9 @@ export function EditPersonPage() {
       try {
         const results = await Promise.all(
           MASTER_CONFIG.map(async (config) => {
-            const response = await api.get<
-              ApiResponse<BackendMaster[]>
-            >(`/masters/${config.endpoint}`);
+            const response = await api.get<ApiResponse<BackendMaster[]>>(
+              `/masters/${config.endpoint}`,
+            );
 
             return {
               key: config.key,
@@ -398,9 +368,7 @@ export function EditPersonPage() {
       } catch (error) {
         if (!cancelled) {
           toast.error(
-            error instanceof Error
-              ? error.message
-              : "Could not load heritage master data.",
+            error instanceof Error ? error.message : "Could not load heritage master data.",
           );
         }
       }
@@ -426,9 +394,7 @@ export function EditPersonPage() {
         setMembers(null);
         setMembersLoading(true);
 
-        const people = await fetchAllFamilyPeople<BackendPerson>(
-          family!.familyId,
-        );
+        const people = await fetchAllFamilyPeople<BackendPerson>(family!.familyId);
 
         if (!cancelled) {
           setMembers(people);
@@ -437,11 +403,7 @@ export function EditPersonPage() {
         if (!cancelled) {
           setMembers([]);
 
-          toast.error(
-            error instanceof Error
-              ? error.message
-              : "Could not load family members.",
-          );
+          toast.error(error instanceof Error ? error.message : "Could not load family members.");
         }
       } finally {
         if (!cancelled) {
@@ -466,9 +428,7 @@ export function EditPersonPage() {
 
   async function selectPerson(person: BackendPerson) {
     try {
-      const response = await api.get<ApiResponse<PersonResponse>>(
-        `/persons/${person.personId}`,
-      );
+      const response = await api.get<ApiResponse<PersonResponse>>(`/persons/${person.personId}`);
 
       const details = response.data?.person;
 
@@ -483,19 +443,11 @@ export function EditPersonPage() {
       const culturalValues: CulturalAttributes = {
         gotra: details.gotraId ? String(details.gotraId) : "",
         sutra: details.sutraId ? String(details.sutraId) : "",
-        panchangSudhi: details.panchangSudhiId
-          ? String(details.panchangSudhiId)
-          : "",
+        panchangSudhi: details.panchangSudhiId ? String(details.panchangSudhiId) : "",
         vamsha: details.vamshaId ? String(details.vamshaId) : "",
-        maneDevru: details.maneDevruId
-          ? String(details.maneDevruId)
-          : "",
-        kulaDevatha: details.kulaDevathaId
-          ? String(details.kulaDevathaId)
-          : "",
-        poojaVruksha: details.poojaVrukshaId
-          ? String(details.poojaVrukshaId)
-          : "",
+        maneDevru: details.maneDevruId ? String(details.maneDevruId) : "",
+        kulaDevatha: details.kulaDevathaId ? String(details.kulaDevathaId) : "",
+        poojaVruksha: details.poojaVrukshaId ? String(details.poojaVrukshaId) : "",
       };
 
       setCultural(culturalValues);
@@ -514,11 +466,7 @@ export function EditPersonPage() {
         currentAddress: details.currentAddress ?? "",
       });
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Could not load person details.",
-      );
+      toast.error(error instanceof Error ? error.message : "Could not load person details.");
     }
   }
 
@@ -527,14 +475,11 @@ export function EditPersonPage() {
 
     let genderCorrectionApplied = false;
     const nextGender = values.gender === "female" ? "Female" : "Male";
-    const previousGender =
-      normalizeGender(selectedPerson.gender) === "female" ? "Female" : "Male";
+    const previousGender = normalizeGender(selectedPerson.gender) === "female" ? "Female" : "Male";
     const genderHasChanged = previousGender !== nextGender;
 
     if (genderHasChanged && genderCorrectionReason.trim().length < 5) {
-      toast.error(
-        "Enter a correction reason of at least 5 characters before changing gender.",
-      );
+      toast.error("Enter a correction reason of at least 5 characters before changing gender.");
       return;
     }
 
@@ -548,32 +493,26 @@ export function EditPersonPage() {
 
       // Save non-gender profile fields first, retaining the previous gender.
       // The dedicated Admin endpoint is the only path that changes gender.
-      await api.put<ApiResponse<PersonResponse>>(
-        `/persons/${selectedPerson.personId}`,
-        {
-          firstName: values.firstName.trim(),
-          lastName: values.lastName ?? "",
-          fatherName: values.fatherName ?? "",
-          motherName: values.motherName ?? "",
-          gender: previousGender,
-          dob: values.dob || "",
-          phoneNumber: values.phone ?? "",
-          mobileNumber: values.mobile ?? "",
-          email: values.email?.trim().toLowerCase() ?? "",
-          originalNative: values.originalNative ?? "",
-          currentAddress: values.currentAddress ?? "",
-          ...masterIds,
-        },
-      );
+      await api.put<ApiResponse<PersonResponse>>(`/persons/${selectedPerson.personId}`, {
+        firstName: values.firstName.trim(),
+        lastName: values.lastName ?? "",
+        fatherName: values.fatherName ?? "",
+        motherName: values.motherName ?? "",
+        gender: previousGender,
+        dob: values.dob || "",
+        phoneNumber: values.phone ?? "",
+        mobileNumber: values.mobile ?? "",
+        email: values.email?.trim().toLowerCase() ?? "",
+        originalNative: values.originalNative ?? "",
+        currentAddress: values.currentAddress ?? "",
+        ...masterIds,
+      });
 
       if (genderHasChanged) {
-        await api.patch<ApiResponse>(
-          `/persons/${selectedPerson.personId}/gender-correction`,
-          {
-            gender: nextGender,
-            reason: genderCorrectionReason.trim(),
-          },
-        );
+        await api.patch<ApiResponse>(`/persons/${selectedPerson.personId}/gender-correction`, {
+          gender: nextGender,
+          reason: genderCorrectionReason.trim(),
+        });
         genderCorrectionApplied = true;
       }
 
@@ -609,8 +548,7 @@ export function EditPersonPage() {
         setMembers(people);
       }
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Could not update the person.";
+      const message = error instanceof Error ? error.message : "Could not update the person.";
 
       toast.error(
         genderCorrectionApplied
@@ -631,8 +569,7 @@ export function EditPersonPage() {
       return;
     }
 
-    const deletedPersonName =
-      `${selectedPerson.firstName} ${selectedPerson.lastName ?? ""}`.trim();
+    const deletedPersonName = `${selectedPerson.firstName} ${selectedPerson.lastName ?? ""}`.trim();
 
     setIsDeleting(true);
     try {
@@ -684,9 +621,7 @@ export function EditPersonPage() {
         );
       }
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Could not delete the person.",
-      );
+      toast.error(error instanceof Error ? error.message : "Could not delete the person.");
     } finally {
       setIsDeleting(false);
     }
@@ -739,9 +674,7 @@ export function EditPersonPage() {
                   <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={familySearch}
-                    onChange={(event) =>
-                      setFamilySearch(event.target.value)
-                    }
+                    onChange={(event) => setFamilySearch(event.target.value)}
                     placeholder="Search by family name, native place or reference ID…"
                     className="pl-9"
                     aria-label="Search families"
@@ -751,10 +684,7 @@ export function EditPersonPage() {
                 {familiesLoading ? (
                   <div className="space-y-2">
                     {Array.from({ length: 3 }).map((_, index) => (
-                      <Skeleton
-                        key={index}
-                        className="h-16 w-full rounded-xl"
-                      />
+                      <Skeleton key={index} className="h-16 w-full rounded-xl" />
                     ))}
                   </div>
                 ) : filteredFamilies.length === 0 ? (
@@ -792,14 +722,10 @@ export function EditPersonPage() {
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold/40 bg-gold/10 px-4 py-3">
                 <p className="text-sm">
-                  <span className="font-bold text-foreground">
-                    {family.familyName}
-                  </span>
+                  <span className="font-bold text-foreground">{family.familyName}</span>
                   <span className="ml-2 text-muted-foreground">
                     {family.nativePlace ?? ""}
-                    {family.referenceId
-                      ? ` · Ref ${family.referenceId}`
-                      : ""}
+                    {family.referenceId ? ` · Ref ${family.referenceId}` : ""}
                   </span>
                 </p>
 
@@ -838,10 +764,7 @@ export function EditPersonPage() {
               {membersLoading || members === null ? (
                 <div className="space-y-2">
                   {Array.from({ length: 3 }).map((_, index) => (
-                    <Skeleton
-                      key={index}
-                      className="h-12 w-full rounded-xl"
-                    />
+                    <Skeleton key={index} className="h-12 w-full rounded-xl" />
                   ))}
                 </div>
               ) : members.length === 0 ? (
@@ -880,23 +803,15 @@ export function EditPersonPage() {
 
         {/* Step 3: Edit person */}
         {selectedPerson && (
-          <form
-            onSubmit={handleSubmit(onSubmit)}
-            className="space-y-6"
-            noValidate
-          >
+          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6" noValidate>
             <div className="flex items-center gap-3 rounded-xl border border-gold/40 bg-gold/10 px-4 py-3">
-              <UserCog
-                className="size-4 text-gold"
-                aria-hidden="true"
-              />
+              <UserCog className="size-4 text-gold" aria-hidden="true" />
 
               <p className="text-sm">
                 Editing{" "}
                 <span className="font-bold">
                   {`${selectedPerson.firstName} ${selectedPerson.lastName ?? ""}`.trim()}
                 </span>
-
                 {isDirty && (
                   <span
                     className="ml-3 text-xs font-bold uppercase tracking-wide text-gold"
@@ -910,34 +825,26 @@ export function EditPersonPage() {
 
             <Card className="shadow-soft">
               <CardHeader>
-                <CardTitle className="text-base">
-                  Person details
-                </CardTitle>
+                <CardTitle className="text-base">Person details</CardTitle>
               </CardHeader>
 
               <CardContent>
-                <PersonalFields
-                  register={personalRegister}
-                  errors={personalErrors}
-                  idPrefix="ep"
-                />
+                <PersonalFields register={personalRegister} errors={personalErrors} idPrefix="ep" />
               </CardContent>
             </Card>
 
             {requiresGenderCorrection && (
               <Card className="border-amber-500/50 shadow-soft">
                 <CardHeader>
-                  <CardTitle className="text-base">
-                    Admin gender correction
-                  </CardTitle>
+                  <CardTitle className="text-base">Admin gender correction</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <p className="text-sm text-muted-foreground">
-                    You changed this person's gender from {previousGenderLabel(selectedPerson.gender)} to {requestedGender}.
-                    Saving will recalculate all affected Father/Mother, Son/Daughter and
-                    Brother/Sister labels in both directions. If an existing spouse
-                    relationship becomes incompatible, the correction will be rejected
-                    without changing the gender or relationships.
+                    You changed this person's gender from{" "}
+                    {previousGenderLabel(selectedPerson.gender)} to {requestedGender}. Saving will
+                    recalculate all affected Father/Mother, Son/Daughter and Brother/Sister labels
+                    in both directions. If an existing spouse relationship becomes incompatible, the
+                    correction will be rejected without changing the gender or relationships.
                   </p>
                   <div className="space-y-2">
                     <label htmlFor="gender-correction-reason" className="text-sm font-medium">
@@ -952,7 +859,8 @@ export function EditPersonPage() {
                       disabled={isSubmitting}
                     />
                     <p className="text-xs text-muted-foreground">
-                      Enter between 5 and 500 characters. This change is Admin-only and will be recorded in relationship history.
+                      Enter between 5 and 500 characters. This change is Admin-only and will be
+                      recorded in relationship history.
                     </p>
                   </div>
                 </CardContent>
@@ -961,9 +869,7 @@ export function EditPersonPage() {
 
             <Card className="shadow-soft">
               <CardHeader>
-                <CardTitle className="text-base">
-                  Cultural & heritage details
-                </CardTitle>
+                <CardTitle className="text-base">Cultural & heritage details</CardTitle>
               </CardHeader>
 
               <CardContent>
@@ -971,9 +877,7 @@ export function EditPersonPage() {
                   <CulturalFields
                     value={cultural}
                     onChange={(patch) =>
-                      setCultural((current) =>
-                        current ? { ...current, ...patch } : current,
-                      )
+                      setCultural((current) => (current ? { ...current, ...patch } : current))
                     }
                     options={masterOptions}
                     idPrefix="ep-cultural"
@@ -981,10 +885,7 @@ export function EditPersonPage() {
                 ) : (
                   <div className="grid gap-4 sm:grid-cols-3">
                     {Array.from({ length: 6 }).map((_, index) => (
-                      <div
-                        key={index}
-                        className="h-16 animate-pulse rounded-lg bg-muted"
-                      />
+                      <div key={index} className="h-16 animate-pulse rounded-lg bg-muted" />
                     ))}
                   </div>
                 )}
@@ -1016,9 +917,7 @@ export function EditPersonPage() {
                 </Button>
 
                 <Button type="submit" disabled={isSubmitting || isDeleting}>
-                  {isSubmitting && (
-                    <Loader2 className="size-4 animate-spin" />
-                  )}
+                  {isSubmitting && <Loader2 className="size-4 animate-spin" />}
                   {isSubmitting ? "Saving…" : "Save changes"}
                 </Button>
               </div>
@@ -1039,13 +938,14 @@ export function EditPersonPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this person?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently deletes {selectedPerson
+              This permanently deletes{" "}
+              {selectedPerson
                 ? `${selectedPerson.firstName} ${selectedPerson.lastName ?? ""}`.trim()
-                : "the selected person"}. The backend removes their relationship
-              records, writes deletion audit records, and removes any linked
-              User-to-person association. The User login account itself is not deleted.
-              A family head or the last person in a family cannot be deleted through
-              this action.
+                : "the selected person"}
+              . The backend removes their relationship records, writes deletion audit records, and
+              removes any linked User-to-person association. The User login account itself is not
+              deleted. A family head or the last person in a family cannot be deleted through this
+              action.
             </AlertDialogDescription>
           </AlertDialogHeader>
 
