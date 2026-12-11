@@ -61,9 +61,9 @@ const authenticate = asyncHandler(async (req, res, next) => {
       : null;
   const bearerToken = match?.[1]?.trim() || null;
 
-  // Browser sessions use the HttpOnly cookie. Bearer support is retained
-  // for existing trusted non-browser API clients during the transition.
-  const token = cookieToken || bearerToken;
+  // Prefer the Bearer token used by the frontend.
+  // Retain cookie fallback for legacy clients during the transition.
+  const token = bearerToken || cookieToken;
 
   if (!token) {
     return unauthorized(

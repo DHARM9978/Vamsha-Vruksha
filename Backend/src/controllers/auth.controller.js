@@ -168,16 +168,16 @@ const login = handle(async (req, res) => {
     throw error;
   }
 
-  setAuthCookie(res, result.token);
   setPrivateResponseHeaders(res);
 
   return res.status(200).json({
     success: true,
     message: "Login successful",
     data: {
+      token: result.token,
       user: pickUserProfile(result.user),
     },
-  });
+  });;
 });
 
 // ======================================================

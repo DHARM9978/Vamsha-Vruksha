@@ -1,14 +1,24 @@
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { apiPostMock } = vi.hoisted(() => ({
-  apiPostMock: vi.fn(),
-}));
+const { apiPostMock, tokenGetMock, tokenSetMock, tokenClearMock } =
+  vi.hoisted(() => ({
+    apiPostMock: vi.fn(),
+    tokenGetMock: vi.fn(),
+    tokenSetMock: vi.fn(),
+    tokenClearMock: vi.fn(),
+  }));
 
 vi.mock("@/lib/api-client", () => ({
   api: {
     post: apiPostMock,
   },
   ApiError: class ApiError extends Error {},
+  tokenStorage: {
+    get: tokenGetMock,
+    set: tokenSetMock,
+    clear: tokenClearMock,
+  },
 }));
 
 vi.mock("@/services/data", () => ({
@@ -37,16 +47,37 @@ const userBackendUser = {
   role: "User" as const,
 };
 
+const testToken = "test-jwt-token";
+
 describe("Authentication session service", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+
     localStorage.clear();
+    sessionStorage.clear();
+
+    tokenGetMock.mockImplementation(() =>
+      sessionStorage.getItem("vv.auth.token"),
+    );
+
+    tokenSetMock.mockImplementation((token: string) => {
+      sessionStorage.setItem("vv.auth.token", token);
+    });
+
+    tokenClearMock.mockImplementation(() => {
+      sessionStorage.removeItem("vv.auth.token");
+      localStorage.removeItem("vv.auth.token");
+      localStorage.removeItem("vv.auth.session");
+    });
   });
 
-  it("maps Admin login response and stores the session", async () => {
+  it("maps Admin login response and stores the JWT and session", async () => {
     apiPostMock.mockResolvedValueOnce({
       success: true,
-      data: { user: adminBackendUser },
+      data: {
+        token: testToken,
+        user: adminBackendUser,
+      },
     });
 
     const session = await signIn(
@@ -71,9 +102,14 @@ describe("Authentication session service", () => {
       role: "admin",
     });
 
+    expect(tokenSetMock).toHaveBeenCalledWith(testToken);
+
+    expect(
+      sessionStorage.getItem("vv.auth.token"),
+    ).toBe(testToken);
+
     expect(getSession()).toEqual(session);
 
-    // JWT must not be stored in browser localStorage.
     expect(
       localStorage.getItem("vv.auth.token"),
     ).toBeNull();
@@ -82,7 +118,10 @@ describe("Authentication session service", () => {
   it("maps User login response and handles a missing phone number", async () => {
     apiPostMock.mockResolvedValueOnce({
       success: true,
-      data: { user: userBackendUser },
+      data: {
+        token: testToken,
+        user: userBackendUser,
+      },
     });
 
     const session = await signIn(
@@ -95,6 +134,8 @@ describe("Authentication session service", () => {
       mobile: "",
       role: "user",
     });
+
+    expect(tokenSetMock).toHaveBeenCalledWith(testToken);
   });
 
   it("rejects an unsuccessful login response", async () => {
@@ -108,12 +149,15 @@ describe("Authentication session service", () => {
     ).rejects.toThrow("Invalid credentials");
 
     expect(getSession()).toBeNull();
+    expect(tokenSetMock).not.toHaveBeenCalled();
   });
 
   it("rejects a successful response without a user", async () => {
     apiPostMock.mockResolvedValueOnce({
       success: true,
-      data: {},
+      data: {
+        token: testToken,
+      },
     });
 
     await expect(
@@ -123,12 +167,31 @@ describe("Authentication session service", () => {
     );
 
     expect(getSession()).toBeNull();
+    expect(tokenSetMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a successful response without a JWT", async () => {
+    apiPostMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        user: adminBackendUser,
+      },
+    });
+
+    await expect(
+      signIn("admin@example.com", "Pass123!"),
+    ).rejects.toThrow(
+      "Invalid login response received from server.",
+    );
+
+    expect(tokenSetMock).not.toHaveBeenCalled();
   });
 
   it("rejects an unsupported backend role", async () => {
     apiPostMock.mockResolvedValueOnce({
       success: true,
       data: {
+        token: testToken,
         user: {
           ...userBackendUser,
           role: "Manager",
@@ -142,6 +205,7 @@ describe("Authentication session service", () => {
       "The server returned an unsupported user role.",
     );
 
+    expect(tokenSetMock).not.toHaveBeenCalled();
     expect(getSession()).toBeNull();
   });
 
@@ -149,6 +213,20 @@ describe("Authentication session service", () => {
     localStorage.setItem(
       "vv.auth.session",
       "{not-json",
+    );
+
+    sessionStorage.setItem(
+      "vv.auth.token",
+      testToken,
+    );
+
+    expect(getSession()).toBeNull();
+  });
+
+  it("does not return a cached profile without a JWT", () => {
+    localStorage.setItem(
+      "vv.auth.session",
+      JSON.stringify({ userId: "101" }),
     );
 
     expect(getSession()).toBeNull();
@@ -163,6 +241,11 @@ describe("Authentication session service", () => {
     localStorage.setItem(
       "vv.auth.token",
       "legacy-token-placeholder",
+    );
+
+    sessionStorage.setItem(
+      "vv.auth.token",
+      testToken,
     );
 
     apiPostMock.mockRejectedValueOnce(
@@ -184,6 +267,10 @@ describe("Authentication session service", () => {
 
     expect(
       localStorage.getItem("vv.auth.token"),
+    ).toBeNull();
+
+    expect(
+      sessionStorage.getItem("vv.auth.token"),
     ).toBeNull();
   });
 });

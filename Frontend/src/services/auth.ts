@@ -1,8 +1,8 @@
-
 import {
   api,
   ApiError,
   type ApiResponse,
+  tokenStorage,
 } from "@/lib/api-client";
 
 import type { Role, Session } from "@/types";
@@ -25,6 +25,7 @@ interface BackendUser {
 }
 
 interface LoginResponse {
+  token: string;
   user: BackendUser;
 }
 
@@ -131,13 +132,7 @@ function writeSession(session: Session | null): void {
 }
 
 export function clearLocalSession(): void {
-  if (typeof window !== "undefined") {
-    try {
-      localStorage.removeItem("vv.auth.token");
-    } catch {
-      // Ignore legacy token cleanup errors.
-    }
-  }
+  tokenStorage.clear();
   writeSession(null);
 }
 
@@ -170,6 +165,12 @@ function getResponseData<T>(
 // ======================================================
 
 export function getSession(): Session | null {
+  const token = tokenStorage.get();
+
+  if (!token) {
+    return null;
+  }
+
   return readSession();
 }
 
@@ -196,14 +197,26 @@ export async function signIn(
 
   const result = getResponseData(response);
 
-  if (!result.user) {
+  if (
+    !result.user ||
+    typeof result.token !== "string" ||
+    !result.token
+  ) {
     throw new Error(
       "Invalid login response received from server."
     );
   }
 
   const session = mapBackendUser(result.user);
-  writeSession(session);
+
+  tokenStorage.set(result.token);
+
+  try {
+    writeSession(session);
+  } catch (error) {
+    tokenStorage.clear();
+    throw error;
+  }
 
   return session;
 }
@@ -216,8 +229,7 @@ export async function signOut(): Promise<void> {
   try {
     await api.post<ApiResponse>("/auth/logout", undefined);
   } finally {
-    // Clear local profile data even when the API is unreachable. The
-    // HttpOnly cookie can only be cleared by the server response.
+  // Clear the tab's JWT and local profile even when the API is unreachable.
     clearSession();
     pendingOtp = null;
     signupOtpVerified = false;

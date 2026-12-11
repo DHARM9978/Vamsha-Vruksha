@@ -131,11 +131,11 @@ async function invoke(controller, req, res) {
 }
 
 // ======================================================
-// TEST 1: PRODUCTION LOGIN COOKIE
+// TEST 1: PRODUCTION JWT LOGIN RESPONSE
 // ======================================================
 
 test(
-  "login sets a secure HttpOnly cookie in production and excludes the JWT from JSON",
+  "login returns the JWT in JSON without setting an authentication cookie in production",
   async () => {
     const previousNodeEnv = process.env.NODE_ENV;
 
@@ -153,7 +153,6 @@ test(
         phone: "9876543210",
         role: "Admin",
 
-        // Sensitive fields must not be returned.
         password: "must-not-be-returned",
         passwordHash: "must-not-be-returned",
         tokenVersion: 8,
@@ -177,23 +176,21 @@ test(
 
       assert.equal(error, null);
       assert.equal(res.statusCode, 200);
-      assert.equal(res.cookies.length, 1);
 
-      const cookie = res.cookies[0];
+      // Bearer-token login must not issue an auth cookie.
+      assert.equal(res.cookies.length, 0);
 
-      assert.equal(cookie.name, "vv_auth_token");
-      assert.equal(cookie.value, token);
+      assert.equal(res.body.success, true);
+      assert.equal(res.body.message, "Login successful");
+      assert.equal(res.body.data.token, token);
 
-      assert.equal(cookie.options.httpOnly, true);
-      assert.equal(cookie.options.secure, true);
-      assert.equal(cookie.options.sameSite, "lax");
-      assert.equal(cookie.options.path, "/api");
-
-      assert.ok(cookie.options.maxAge > 0);
-
-      assert.ok(
-        cookie.options.maxAge <= 60 * 60 * 1000
-      );
+      assert.deepEqual(res.body.data.user, {
+        userId: 41,
+        userName: "Admin User",
+        email: "admin@example.com",
+        phone: "9876543210",
+        role: "Admin",
+      });
 
       assert.equal(
         res.headers["cache-control"],
@@ -210,29 +207,23 @@ test(
         "0"
       );
 
-      assert.deepEqual(res.body.data.user, {
-        userId: 41,
-        userName: "Admin User",
-        email: "admin@example.com",
-        phone: "9876543210",
-        role: "Admin",
-      });
-
       const responseJson = JSON.stringify(res.body);
 
-      assert.equal(responseJson.includes(token), false);
       assert.equal(
         responseJson.includes("must-not-be-returned"),
         false
       );
+
       assert.equal(
         responseJson.includes("passwordHash"),
         false
       );
+
       assert.equal(
         responseJson.includes("tokenVersion"),
         false
       );
+
       assert.equal(
         responseJson.includes("is_verified"),
         false
@@ -248,11 +239,11 @@ test(
 );
 
 // ======================================================
-// TEST 2: DEVELOPMENT COOKIE CONFIGURATION
+// TEST 2: NON-PRODUCTION JWT LOGIN RESPONSE
 // ======================================================
 
 test(
-  "login keeps HttpOnly, SameSite and API path attributes outside production",
+  "login returns the JWT in JSON without setting an authentication cookie outside production",
   async () => {
     const previousNodeEnv = process.env.NODE_ENV;
 
@@ -282,26 +273,19 @@ test(
       );
 
       assert.equal(error, null);
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.cookies.length, 0);
 
-      assert.equal(
-        res.cookies[0].options.httpOnly,
-        true
-      );
+      assert.equal(res.body.success, true);
+      assert.equal(res.body.data.token, token);
 
-      assert.equal(
-        res.cookies[0].options.secure,
-        false
-      );
-
-      assert.equal(
-        res.cookies[0].options.sameSite,
-        "lax"
-      );
-
-      assert.equal(
-        res.cookies[0].options.path,
-        "/api"
-      );
+      assert.deepEqual(res.body.data.user, {
+        userId: 41,
+        userName: "Admin User",
+        email: "admin@example.com",
+        phone: null,
+        role: "Admin",
+      });
     } finally {
       if (previousNodeEnv === undefined) {
         delete process.env.NODE_ENV;
@@ -346,7 +330,7 @@ test(
 // ======================================================
 
 test(
-  "logout clears the cookie with matching production attributes and revokes account tokens",
+  "logout clears the legacy cookie with matching production attributes and revokes account tokens",
   async () => {
     const previousNodeEnv = process.env.NODE_ENV;
 
@@ -413,7 +397,7 @@ test(
 // ======================================================
 
 test(
-  "logout still clears the browser cookie when server-side revocation fails",
+  "logout still clears the legacy browser cookie when server-side revocation fails",
   async () => {
     service.revokeUserTokens = async () => {
       throw new Error("simulated database failure");

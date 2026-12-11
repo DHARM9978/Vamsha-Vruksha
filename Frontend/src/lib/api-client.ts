@@ -44,22 +44,50 @@ export class ApiError extends Error {
   }
 }
 
-// Authentication is carried by an HttpOnly cookie. JavaScript must never
-// read or persist the JWT. The cached profile is display data only.
+// ======================================================
+// JWT TOKEN STORAGE
+// ======================================================
+
 export const tokenStorage = {
-  get(): null {
-    return null;
-  },
-  set(_token: string): void {
-    // Intentionally disabled: JWTs are stored only in the HttpOnly cookie.
-  },
-  clear(): void {
-    if (typeof window === "undefined") return;
+  get(): string | null {
+    if (typeof window === "undefined") {
+      return null;
+    }
+
     try {
+      return sessionStorage.getItem("vv.auth.token");
+    } catch {
+      return null;
+    }
+  },
+
+  set(token: string): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    if (!token || typeof token !== "string") {
+      throw new Error("Invalid authentication token.");
+    }
+
+    try {
+      sessionStorage.setItem("vv.auth.token", token);
+    } catch {
+      throw new Error("Unable to save the authentication token.");
+    }
+  },
+
+  clear(): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    try {
+      sessionStorage.removeItem("vv.auth.token");
       localStorage.removeItem("vv.auth.token");
       localStorage.removeItem("vv.auth.session");
     } catch {
-      // Ignore storage errors during local session cleanup.
+      // Ignore storage errors during session cleanup.
     }
   },
 };
@@ -96,7 +124,14 @@ async function request<T>(
 
   headers.set("Accept", "application/json");
 
-  // Browser authentication uses the server-issued HttpOnly cookie.
+  // Attach the JWT to authenticated API requests.
+  if (auth) {
+    const token = tokenStorage.get();
+
+    if (token) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
+  }
 
   let requestBody: BodyInit | undefined;
 
@@ -116,11 +151,11 @@ async function request<T>(
     }
   }
 
-  // Build RequestInit without assigning undefined to body.
+  // Authentication uses the Authorization header, not cookies.
   const requestConfig: RequestInit = {
     ...fetchOptions,
     headers,
-    credentials: "include",
+    credentials: "omit",
   };
 
   if (requestBody !== undefined) {
