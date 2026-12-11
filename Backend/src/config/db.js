@@ -11,6 +11,11 @@ const db = mysql.createPool({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
 
+  // TiDB Cloud Starter requires TLS.
+  ssl: {
+    minVersion: "TLSv1.2",
+  },
+
   dateStrings: ["DATE"],
 
   waitForConnections: true,
