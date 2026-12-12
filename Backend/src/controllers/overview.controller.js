@@ -19,7 +19,9 @@ const requireFamilyAccessContext = (req) => {
 };
 
 const getAdminOverview = asyncHandler(async (req, res) => {
-  const result = await overviewService.getAdminOverview();
+  const result = await overviewService.getAdminOverview({
+    requestId: req.requestId,
+  });
 
   setPrivateResponseHeaders(res);
 

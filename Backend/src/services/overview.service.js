@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const logger = require("../utils/logger");
 
 const DEFAULT_RECENT_LIMIT = 5;
 const SCOPE_BATCH_SIZE = 500;
@@ -42,44 +43,130 @@ const personFullName = (row) =>
     .trim();
 
 // ======================================================
+// TEMPORARY ADMIN OVERVIEW DIAGNOSTICS
+// Enabled only when OVERVIEW_SQL_DIAGNOSTICS=true.
+// Log operation labels and safe database error metadata only.
+// Never log SQL text, parameters, messages, or stack traces.
+// ======================================================
+
+const isSafeDiagnosticRequestId = (value) =>
+  typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    value
+  );
+
+const getSafeDiagnosticErrorMetadata = (error) => {
+  const metadata = {};
+
+  if (
+    typeof error?.code === "string" &&
+    /^[A-Z0-9_]{1,64}$/.test(error.code)
+  ) {
+    metadata.errorCode = error.code;
+  }
+
+  if (Number.isSafeInteger(error?.errno) && error.errno >= 0) {
+    metadata.errorNumber = error.errno;
+  }
+
+  if (
+    typeof error?.sqlState === "string" &&
+    /^[A-Z0-9]{5}$/.test(error.sqlState)
+  ) {
+    metadata.sqlState = error.sqlState;
+  }
+
+  if (
+    typeof error?.name === "string" &&
+    /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)
+  ) {
+    metadata.errorName = error.name;
+  }
+
+  return metadata;
+};
+
+const executeAdminOverviewQuery = async (
+  operation,
+  sql,
+  params,
+  requestId
+) => {
+  try {
+    if (params === undefined) {
+      return await db.execute(sql);
+    }
+
+    return await db.execute(sql, params);
+  } catch (error) {
+    if (
+      process.env.OVERVIEW_SQL_DIAGNOSTICS === "true" &&
+      isSafeDiagnosticRequestId(requestId)
+    ) {
+      try {
+        logger.error("Admin overview query failed", {
+          requestId,
+          operation,
+          ...getSafeDiagnosticErrorMetadata(error),
+        });
+      } catch (loggingError) {
+        // Preserve the original database error if a log transport fails.
+      }
+    }
+
+    throw error;
+  }
+};
+
+// ======================================================
 // ADMIN GLOBAL OVERVIEW
 // Existing Admin behavior is preserved.
 // ======================================================
 
-const getOverviewStatistics = async () => {
-  const [rows] = await db.execute(`
-    SELECT
-      (SELECT COUNT(*) FROM family) AS totalFamilies,
-      (SELECT COUNT(*) FROM person) AS totalPeople,
-      (SELECT COUNT(*) FROM family_relation) AS totalRelationshipRecords,
-      (SELECT COUNT(*) FROM user_login) AS totalUsers
-  `);
+const getOverviewStatistics = async (requestId) => {
+  const [rows] = await executeAdminOverviewQuery(
+    "statistics",
+    `
+      SELECT
+        (SELECT COUNT(*) FROM family) AS totalFamilies,
+        (SELECT COUNT(*) FROM person) AS totalPeople,
+        (SELECT COUNT(*) FROM family_relation) AS totalRelationshipRecords,
+        (SELECT COUNT(*) FROM user_login) AS totalUsers
+    `,
+    undefined,
+    requestId
+  );
 
   const row = rows[0];
 
   return {
     totalFamilies: Number(row.totalFamilies),
     totalPeople: Number(row.totalPeople),
-    totalRelationships: await getUniqueRelationshipCount(),
+    totalRelationships: await getUniqueRelationshipCount(requestId),
     totalUsers: Number(row.totalUsers),
   };
 };
 
-const getUniqueRelationshipCount = async () => {
-  const [rows] = await db.execute(`
-    SELECT COUNT(*) AS totalRelationships
-    FROM (
-      SELECT
-        LEAST(Person_Id, Related_Person_Id) AS personA,
-        GREATEST(Person_Id, Related_Person_Id) AS personB
-      FROM family_relation
-      WHERE Person_Id IS NOT NULL
-        AND Related_Person_Id IS NOT NULL
-      GROUP BY
-        LEAST(Person_Id, Related_Person_Id),
-        GREATEST(Person_Id, Related_Person_Id)
-    ) AS unique_relationships
-  `);
+const getUniqueRelationshipCount = async (requestId) => {
+  const [rows] = await executeAdminOverviewQuery(
+    "unique_relationship_count",
+    `
+      SELECT COUNT(*) AS totalRelationships
+      FROM (
+        SELECT
+          LEAST(Person_Id, Related_Person_Id) AS personA,
+          GREATEST(Person_Id, Related_Person_Id) AS personB
+        FROM family_relation
+        WHERE Person_Id IS NOT NULL
+          AND Related_Person_Id IS NOT NULL
+        GROUP BY
+          LEAST(Person_Id, Related_Person_Id),
+          GREATEST(Person_Id, Related_Person_Id)
+      ) AS unique_relationships
+    `,
+    undefined,
+    requestId
+  );
 
   return Number(rows[0].totalRelationships);
 };
@@ -89,8 +176,12 @@ const getUniqueRelationshipCount = async () => {
 // Existing global Admin behavior is preserved.
 // ======================================================
 
-const getRecentFamilies = async (limit = DEFAULT_RECENT_LIMIT) => {
-  const [rows] = await db.execute(
+const getRecentFamilies = async (
+  limit = DEFAULT_RECENT_LIMIT,
+  requestId
+) => {
+  const [rows] = await executeAdminOverviewQuery(
+    "recent_families",
     `
       SELECT
         f.Family_Id AS id,
@@ -101,7 +192,8 @@ const getRecentFamilies = async (limit = DEFAULT_RECENT_LIMIT) => {
       ORDER BY f.Created_At DESC, f.Family_Id DESC
       LIMIT ?
     `,
-    [limit]
+    [limit],
+    requestId
   );
 
   return rows.map((row) => ({
@@ -115,8 +207,12 @@ const getRecentFamilies = async (limit = DEFAULT_RECENT_LIMIT) => {
   }));
 };
 
-const getRecentPeople = async (limit = DEFAULT_RECENT_LIMIT) => {
-  const [rows] = await db.execute(
+const getRecentPeople = async (
+  limit = DEFAULT_RECENT_LIMIT,
+  requestId
+) => {
+  const [rows] = await executeAdminOverviewQuery(
+    "recent_people",
     `
       SELECT
         p.Person_Id AS id,
@@ -130,7 +226,8 @@ const getRecentPeople = async (limit = DEFAULT_RECENT_LIMIT) => {
       ORDER BY p.Person_Id DESC
       LIMIT ?
     `,
-    [limit]
+    [limit],
+    requestId
   );
 
   return rows.map((row) => {
@@ -153,8 +250,12 @@ const getRecentPeople = async (limit = DEFAULT_RECENT_LIMIT) => {
   });
 };
 
-const getRecentRelationships = async (limit = DEFAULT_RECENT_LIMIT) => {
-  const [rows] = await db.execute(
+const getRecentRelationships = async (
+  limit = DEFAULT_RECENT_LIMIT,
+  requestId
+) => {
+  const [rows] = await executeAdminOverviewQuery(
+    "recent_relationships",
     `
       SELECT
         fr.Relation_Id AS id,
@@ -184,7 +285,8 @@ const getRecentRelationships = async (limit = DEFAULT_RECENT_LIMIT) => {
       ORDER BY fr.Created_At DESC, fr.Relation_Id DESC
       LIMIT ?
     `,
-    [limit]
+    [limit],
+    requestId
   );
 
   return rows.map((row) => {
@@ -213,11 +315,11 @@ const getRecentRelationships = async (limit = DEFAULT_RECENT_LIMIT) => {
   });
 };
 
-const getRecentAdditions = async () => {
+const getRecentAdditions = async (requestId) => {
   const [families, persons, relationships] = await Promise.all([
-    getRecentFamilies(DEFAULT_RECENT_LIMIT),
-    getRecentPeople(DEFAULT_RECENT_LIMIT),
-    getRecentRelationships(DEFAULT_RECENT_LIMIT),
+    getRecentFamilies(DEFAULT_RECENT_LIMIT, requestId),
+    getRecentPeople(DEFAULT_RECENT_LIMIT, requestId),
+    getRecentRelationships(DEFAULT_RECENT_LIMIT, requestId),
   ]);
 
   return {
@@ -229,10 +331,10 @@ const getRecentAdditions = async () => {
   };
 };
 
-const getAdminOverview = async () => {
+const getAdminOverview = async ({ requestId } = {}) => {
   const [statistics, recentAdditions] = await Promise.all([
-    getOverviewStatistics(),
-    getRecentAdditions(),
+    getOverviewStatistics(requestId),
+    getRecentAdditions(requestId),
   ]);
 
   return {
