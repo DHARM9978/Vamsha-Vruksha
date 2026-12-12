@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const mysql = require("mysql2/promise");
 const logger = require("../utils/logger");
 
 const DEFAULT_RECENT_LIMIT = 5;
@@ -192,7 +193,7 @@ const getRecentFamilies = async (
       ORDER BY f.Created_At DESC, f.Family_Id DESC
       LIMIT ?
     `,
-    [limit],
+    [mysql.TypedParameter.LONGLONG(limit)],
     requestId
   );
 
@@ -226,7 +227,7 @@ const getRecentPeople = async (
       ORDER BY p.Person_Id DESC
       LIMIT ?
     `,
-    [limit],
+    [mysql.TypedParameter.LONGLONG(limit)],
     requestId
   );
 
@@ -285,7 +286,7 @@ const getRecentRelationships = async (
       ORDER BY fr.Created_At DESC, fr.Relation_Id DESC
       LIMIT ?
     `,
-    [limit],
+    [mysql.TypedParameter.LONGLONG(limit)],
     requestId
   );
 
