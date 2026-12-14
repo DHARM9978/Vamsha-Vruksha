@@ -2,6 +2,7 @@
 "use strict";
 
 const db = require("../config/db");
+const mysql = require("mysql2/promise");
 
 const STATUS_FILTERS = {
   all: "",
@@ -84,7 +85,11 @@ const listContactMessages = async ({ page, pageSize, status, search }) => {
          ${where.sql}
         ORDER BY cm.created_at DESC, cm.message_id DESC
         LIMIT ? OFFSET ?`,
-      [...where.params, pageSize, offset]
+      [
+        ...where.params,
+        mysql.TypedParameter.LONGLONG(pageSize),
+        mysql.TypedParameter.LONGLONG(offset),
+      ]
     ),
 
     db.execute(

@@ -1,6 +1,7 @@
 "use strict";
 
 const db = require("../config/db");
+const mysql = require("mysql2/promise");
 const relationService = require("./relation.service");
 const { getImmediateRelationshipGroup } = require("./familyTreeRelationshipGrouping");
 const {
@@ -170,7 +171,11 @@ const fetchRelationships = async (personIds) => {
           OR Related_Person_Id IN (${marks})
        ORDER BY Relation_Id ASC
        LIMIT ?`,
-      [...batch, ...batch, MAX_RELATIONSHIPS_PER_QUERY + 1]
+      [
+        ...batch,
+        ...batch,
+        mysql.TypedParameter.LONGLONG(MAX_RELATIONSHIPS_PER_QUERY + 1),
+      ]
     );
     if (rows.length > MAX_RELATIONSHIPS_PER_QUERY) {
       throw createError(

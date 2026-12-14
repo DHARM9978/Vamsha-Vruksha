@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const mysql = require("mysql2/promise");
 const logger = require("../utils/logger");
 
 const DEFAULT_PAGE = 1;
@@ -53,10 +54,21 @@ const parsePagination = ({ page, pageSize } = {}) => {
     );
   }
 
+  const effectivePageSize = Math.min(parsedPageSize, MAX_PAGE_SIZE);
+  const offset = (parsedPage - 1) * effectivePageSize;
+
+  if (!Number.isSafeInteger(offset)) {
+    throw createError(
+      "Requested page is too large",
+      400,
+      "INVALID_PAGINATION"
+    );
+  }
+
   return {
     page: parsedPage,
-    pageSize: Math.min(parsedPageSize, MAX_PAGE_SIZE),
-    offset: (parsedPage - 1) * Math.min(parsedPageSize, MAX_PAGE_SIZE),
+    pageSize: effectivePageSize,
+    offset,
   };
 };
 
@@ -221,7 +233,11 @@ const listUnlinkedUserAccounts = async (options = {}) => {
      ORDER BY u.created_at ASC, u.user_id ASC
 
      LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
+    [
+      ...params,
+      mysql.TypedParameter.LONGLONG(pageSize),
+      mysql.TypedParameter.LONGLONG(offset),
+    ]
   );
 
   const accounts = rows.map((row) => {
@@ -373,7 +389,11 @@ const searchPeopleForLinking = async (options = {}) => {
        p.Person_Id ASC
 
      LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
+    [
+      ...params,
+      mysql.TypedParameter.LONGLONG(pageSize),
+      mysql.TypedParameter.LONGLONG(offset),
+    ]
   );
 
   const people = rows.map((row) => ({
@@ -726,7 +746,11 @@ const listLinkedUserAccounts = async (options = {}) => {
      ${fromSql}
      ORDER BY upl.created_at DESC, u.user_id DESC
      LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
+    [
+      ...params,
+      mysql.TypedParameter.LONGLONG(pageSize),
+      mysql.TypedParameter.LONGLONG(offset),
+    ]
   );
 
   return {

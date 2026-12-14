@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const mysql = require("mysql2/promise");
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 10;
@@ -318,7 +319,11 @@ const searchPersons = async (
      ${whereClause}
      ORDER BY p.Person_Id DESC
      LIMIT ? OFFSET ?`,
-    [...params, limit, offset]
+    [
+      ...params,
+      mysql.TypedParameter.LONGLONG(limit),
+      mysql.TypedParameter.LONGLONG(offset),
+    ]
   );
 
   const total = Number(countRows[0]?.total || 0);
@@ -438,7 +443,11 @@ const searchFamilies = async (
      ${whereClause}
      ORDER BY f.Family_Id DESC
      LIMIT ? OFFSET ?`,
-    [...params, limit, offset]
+    [
+      ...params,
+      mysql.TypedParameter.LONGLONG(limit),
+      mysql.TypedParameter.LONGLONG(offset),
+    ]
   );
 
   const total = Number(countRows[0]?.total || 0);

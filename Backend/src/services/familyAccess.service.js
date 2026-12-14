@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const mysql = require("mysql2/promise");
 const logger = require("../utils/logger");
 const { normalizeRelationship } = require("./familyTreeTraversal.service");
 
@@ -528,7 +529,11 @@ const fetchRelationshipsForPeople = async (personIds) => {
 
        ORDER BY fr.Relation_Id ASC
        LIMIT ?`,
-      [...batch, ...batch, MAX_RELATIONSHIPS_PER_QUERY + 1]
+      [
+        ...batch,
+        ...batch,
+        mysql.TypedParameter.LONGLONG(MAX_RELATIONSHIPS_PER_QUERY + 1),
+      ]
     );
 
     if (rows.length > MAX_RELATIONSHIPS_PER_QUERY) {
@@ -632,7 +637,10 @@ const fetchFamilyMemberIds = async (
        WHERE Family_Id IN (${placeholders})
        ORDER BY Person_Id ASC
        LIMIT ?`,
-      [...batch, remainingCapacity + 1]
+      [
+        ...batch,
+        mysql.TypedParameter.LONGLONG(remainingCapacity + 1),
+      ]
     );
 
     if (rows.length > remainingCapacity) {

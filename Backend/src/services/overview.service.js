@@ -442,7 +442,10 @@ const getRecentFamiliesForScope = async (
         ORDER BY f.Created_At DESC, f.Family_Id DESC
         LIMIT ?
       `,
-      [...batch, limit]
+      [
+        ...batch,
+        mysql.TypedParameter.LONGLONG(limit),
+      ]
     );
 
     for (const row of rows) {
@@ -501,7 +504,10 @@ const getRecentPeopleForScope = async (
         ORDER BY p.Person_Id DESC
         LIMIT ?
       `,
-      [...batch, limit]
+      [
+        ...batch,
+        mysql.TypedParameter.LONGLONG(limit),
+      ]
     );
 
     for (const row of rows) {

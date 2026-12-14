@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const mysql = require("mysql2/promise");
 const { selectFamilyPickerIds } = require("./familyPickerScope.service");
 
 // ==========================================
@@ -751,7 +752,10 @@ const getAllFamilies = async ({ accessContext, page = 1, limit = 50 } = {}) => {
          ON g.Gotra_Id = f.Gotra_Id
        ORDER BY f.Family_Id DESC
        LIMIT ? OFFSET ?`,
-      [validLimit, offset]
+      [
+        mysql.TypedParameter.LONGLONG(validLimit),
+        mysql.TypedParameter.LONGLONG(offset),
+      ]
     );
 
     families = rows;

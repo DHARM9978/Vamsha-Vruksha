@@ -1,4 +1,5 @@
 const pool = require("../config/db");
+const mysql = require("mysql2/promise");
 const logger = require("../utils/logger");
 
 const getSafeErrorName = (error) =>
@@ -1785,7 +1786,7 @@ const correctPersonGender = async (personId, input = {}, actor = {}) => {
 
 const getPersonRelationHistory = async (personId, { limit = 100 } = {}) => {
   const id = parsePositiveId(personId, "personId");
-  const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 200);
+  const safeLimit = Math.min(Math.max(Math.floor(Number(limit) || 100), 1), 200);
 
   const [rows] = await pool.execute(
     `SELECT
@@ -1813,7 +1814,13 @@ const getPersonRelationHistory = async (personId, { limit = 100 } = {}) => {
        OR audit.new_related_person_id = ?
      ORDER BY audit.created_at DESC, audit.audit_id DESC
      LIMIT ?`,
-    [id, id, id, id, safeLimit]
+    [
+      id,
+      id,
+      id,
+      id,
+      mysql.TypedParameter.LONGLONG(safeLimit),
+    ]
   );
 
   return rows.map((row) => ({

@@ -6,11 +6,19 @@ const assert = require("node:assert/strict");
 const express = require("express");
 const { once } = require("node:events");
 const path = require("node:path");
+const mysql = require("mysql2/promise");
 
 const messages = [];
 const statusRows = new Map();
 const dbCalls = [];
 let databaseError = null;
+
+const getParameterValue = (parameter) =>
+  parameter &&
+  typeof parameter === "object" &&
+  typeof parameter.value === "bigint"
+    ? Number(parameter.value)
+    : parameter;
 
 const makeMessage = (messageId, fullName, email, message) => ({
   message_id: String(messageId),
@@ -49,8 +57,8 @@ const dbStub = {
 
     if (/SELECT cm\.message_id.*FROM contact_messages cm/i.test(normalized)) {
       const filtered = filterMessages(normalized, params);
-      const pageSize = Number(params[params.length - 2]);
-      const offset = Number(params[params.length - 1]);
+      const pageSize = getParameterValue(params[params.length - 2]);
+      const offset = getParameterValue(params[params.length - 1]);
       return [filtered.slice(offset, offset + pageSize).map(mapRow), []];
     }
 
@@ -302,8 +310,8 @@ test("Admin listing filters unread messages and searches sender/message fields w
       "%Anita%",
       "%Anita%",
       "%Anita%",
-      20,
-      0,
+      mysql.TypedParameter.LONGLONG(20),
+      mysql.TypedParameter.LONGLONG(0),
     ]);
 
     assert.match(

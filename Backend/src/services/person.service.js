@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const mysql = require("mysql2/promise");
 
 // ==========================================
 // MASTER TABLE CONFIGURATION
@@ -704,7 +705,11 @@ const getPeopleByFamilyId = async (
        WHERE Family_Id = ?
        ORDER BY Person_Id ASC
        LIMIT ? OFFSET ?`,
-      [id, validLimit, offset]
+      [
+        id,
+        mysql.TypedParameter.LONGLONG(validLimit),
+        mysql.TypedParameter.LONGLONG(offset),
+      ]
     );
 
     people = rows;
